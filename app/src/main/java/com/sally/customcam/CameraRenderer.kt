@@ -260,20 +260,15 @@ class CameraRenderer(
 
     private fun hex(v: Int): String = Integer.toHexString(v)
 
+    /**
+     * Ambil EGL config yang sama dengan surface yang sedang aktif (preview).
+     * Context dan surface berasal dari config ini, jadi surface encoder pasti kompatibel.
+     */
     private fun chooseRecordableConfig(display: EGLDisplay): android.opengl.EGLConfig? {
-        // Atribut disamakan dengan konfigurasi GLSurfaceView (RGB888, tanpa depth/stencil)
-        val attribs = intArrayOf(
-            EGL14.EGL_RED_SIZE, 8,
-            EGL14.EGL_GREEN_SIZE, 8,
-            EGL14.EGL_BLUE_SIZE, 8,
-            EGL14.EGL_ALPHA_SIZE, 0,
-            EGL14.EGL_DEPTH_SIZE, 0,
-            EGL14.EGL_STENCIL_SIZE, 0,
-            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
-            EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
-            EGLExt.EGL_RECORDABLE_ANDROID, 1,
-            EGL14.EGL_NONE
-        )
+        val current = EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW)
+        val idValue = IntArray(1)
+        if (!EGL14.eglQuerySurface(display, current, EGL14.EGL_CONFIG_ID, idValue, 0)) return null
+        val attribs = intArrayOf(EGL14.EGL_CONFIG_ID, idValue[0], EGL14.EGL_NONE)
         val configs = arrayOfNulls<android.opengl.EGLConfig>(1)
         val num = IntArray(1)
         if (!EGL14.eglChooseConfig(display, attribs, 0, configs, 0, 1, num, 0) || num[0] == 0) return null

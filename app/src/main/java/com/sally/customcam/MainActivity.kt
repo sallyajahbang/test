@@ -95,6 +95,15 @@ class MainActivity : AppCompatActivity() {
         AspectOption("18:9", 2f)
     )
     private val zoomPresets = listOf(1f, 2f, 3f, 5f, 10f)
+    private val optionRows = mutableListOf<TextView>()
+
+    // Tint kaca untuk setiap elemen (RGB + alpha)
+    private val tintBar = floatArrayOf(0.06f, 0.06f, 0.08f, 0.45f)
+    private val tintDialog = floatArrayOf(0.10f, 0.10f, 0.12f, 0.66f)
+    private val tintOption = floatArrayOf(1f, 1f, 1f, 0.07f)
+    private val tintSelected = floatArrayOf(1f, 0.84f, 0.04f, 0.24f)
+    private val tintField = floatArrayOf(1f, 1f, 1f, 0.09f)
+    private val tintAccent = floatArrayOf(1f, 0.84f, 0.04f, 0.30f)
     private val filterNames = arrayOf("None", "Grayscale", "Warm", "Contrast")
 
     private val scaleDetector by lazy {
@@ -170,7 +179,7 @@ class MainActivity : AppCompatActivity() {
         }
         binding.glPreview.setEGLContextClientVersion(2)
         // Konfigurasi harus sama dengan EGL config perekaman (RGB888 tanpa depth)
-        binding.glPreview.setEGLConfigChooser(8, 8, 8, 0, 0, 0)
+        binding.glPreview.setEGLConfigChooser(RecordableConfigChooser())
         binding.glPreview.setRenderer(renderer)
         binding.glPreview.renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
 
@@ -205,6 +214,8 @@ class MainActivity : AppCompatActivity() {
         binding.bottomBar.addOnLayoutChangeListener(relayout)
         binding.toastView.addOnLayoutChangeListener(relayout)
         binding.dialogCard.addOnLayoutChangeListener(relayout)
+        binding.dialogOptions.addOnLayoutChangeListener(relayout)
+        binding.customPanel.addOnLayoutChangeListener(relayout)
         binding.glPreview.addOnLayoutChangeListener(relayout)
     }
 
@@ -583,6 +594,7 @@ class MainActivity : AppCompatActivity() {
         binding.dialogButton.visibility = View.GONE
         binding.customPanel.visibility = View.GONE
         binding.dialogOptions.removeAllViews()
+        optionRows.clear()
         binding.dialogOptions.visibility = View.VISIBLE
 
         presetAspects.forEach { option ->
@@ -604,12 +616,16 @@ class MainActivity : AppCompatActivity() {
             textSize = 16f
             gravity = Gravity.CENTER
             setTextColor(if (selected) Color.parseColor("#FFD60A") else Color.WHITE)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            tag = selected
             setOnClickListener { onClick() }
         }
+        optionRows.add(row)
         binding.dialogOptions.addView(
             row,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(8)
+            }
         )
     }
 
@@ -842,28 +858,48 @@ class MainActivity : AppCompatActivity() {
         val glLoc = IntArray(2)
         binding.glPreview.getLocationInWindow(glLoc)
         val glHeight = binding.glPreview.height.toFloat()
+        val out = mutableListOf<BlurRegion>()
 
-        val views = mutableListOf<View>(binding.topBar, binding.modeRow, binding.zoomList, binding.bottomBar)
-        if (binding.toastView.visibility == View.VISIBLE) views.add(binding.toastView)
-        if (binding.overlay.visibility == View.VISIBLE) views.add(binding.dialogCard)
-
-        renderer.regions = views
-            .filter { it.width > 0 && it.height > 0 }
-            .map { v ->
-                val loc = IntArray(2)
-                v.getLocationInWindow(loc)
-                val left = (loc[0] - glLoc[0]).toFloat()
-                val top = (loc[1] - glLoc[1]).toFloat()
-                val right = left + v.width
-                val bottom = top + v.height
+        // radius null = pill (setengah tinggi/lebar terkecil)
+        fun add(v: View, radius: Float? = null, tint: FloatArray = tintBar) {
+            if (!v.isShown || v.width <= 0 || v.height <= 0) return
+            val loc = IntArray(2)
+            v.getLocationInWindow(loc)
+            val left = (loc[0] - glLoc[0]).toFloat()
+            val top = (loc[1] - glLoc[1]).toFloat()
+            val right = left + v.width
+            val bottom = top + v.height
+            out.add(
                 BlurRegion(
                     left = left,
                     bottom = glHeight - bottom,
                     right = right,
                     top = glHeight - top,
-                    cornerRadius = min(v.width, v.height) / 2f
+                    cornerRadius = radius ?: (min(v.width, v.height) / 2f),
+                    tint = tint
                 )
-            }
+            )
+        }
+
+        // Toolbar & kontrol utama (pill)
+        add(binding.topBar)
+        add(binding.modeRow)
+        add(binding.zoomList)
+        add(binding.bottomBar)
+        add(binding.toastView)
+
+        // Dialog: kartu persegi membulat
+        add(binding.dialogCard, dp(26).toFloat(), tintDialog)
+        for (row in optionRows) {
+            val selected = row.tag == true
+            add(row, dp(14).toFloat(), if (selected) tintSelected else tintOption)
+        }
+        add(binding.customW, dp(12).toFloat(), tintField)
+        add(binding.customH, dp(12).toFloat(), tintField)
+        add(binding.customApply, null, tintAccent)
+        add(binding.dialogButton, null, tintAccent)
+
+        renderer.regions = out
         binding.glPreview.requestRender()
     }
 
