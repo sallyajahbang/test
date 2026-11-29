@@ -843,7 +843,7 @@ class MainActivity : AppCompatActivity() {
         binding.glPreview.getLocationInWindow(glLoc)
         val glHeight = binding.glPreview.height.toFloat()
 
-        val views = mutableListOf(binding.topBar, binding.modeRow, binding.zoomList, binding.bottomBar)
+        val views = mutableListOf<View>(binding.topBar, binding.modeRow, binding.zoomList, binding.bottomBar)
         if (binding.toastView.visibility == View.VISIBLE) views.add(binding.toastView)
         if (binding.overlay.visibility == View.VISIBLE) views.add(binding.dialogCard)
 
