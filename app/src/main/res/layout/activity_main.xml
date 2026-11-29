@@ -4,140 +4,154 @@
     android:layout_height="match_parent"
     android:background="@color/black">
 
-    <!-- Preview GPU: kamera dengan aspek terjaga dan liquid glass -->
     <com.sally.blur.BlurSurface
-        android:id="@+id/glPreview"
+        android:id="@+id/glBg"
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
-
-    <!-- Tirai hitam untuk animasi buka dan ganti lensa -->
-    <View
-        android:id="@+id/cover"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:background="@color/black" />
-
-    <!-- Kilatan putih saat ambil foto -->
-    <View
-        android:id="@+id/flash"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:alpha="0"
-        android:background="@color/white" />
 
     <LinearLayout
         android:id="@+id/topArea"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="top"
-        android:gravity="center_horizontal"
-        android:orientation="vertical">
+        android:orientation="vertical"
+        android:paddingStart="16dp"
+        android:paddingEnd="16dp">
 
-        <com.sally.sallycam.GlassPill
-            android:id="@+id/ratioPill"
-            android:layout_width="wrap_content"
-            android:layout_height="36dp"
-            android:contentDescription="@string/ratio"
-            android:paddingHorizontal="18dp">
-
-            <TextView
-                android:id="@+id/tvRatio"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_gravity="center"
-                android:textColor="@color/white"
-                android:textSize="15sp"
-                android:textStyle="bold" />
-        </com.sally.sallycam.GlassPill>
-
-        <com.sally.sallycam.GlassPill
-            android:id="@+id/recordPill"
-            android:layout_width="wrap_content"
-            android:layout_height="36dp"
-            android:layout_marginTop="10dp"
-            android:paddingHorizontal="16dp"
-            android:visibility="gone">
+        <com.sally.blur.BlurView
+            android:id="@+id/header"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:padding="16dp">
 
             <LinearLayout
-                android:layout_width="wrap_content"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_gravity="center"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
-                <View
-                    android:id="@+id/recDot"
-                    android:layout_width="9dp"
-                    android:layout_height="9dp"
-                    android:background="@drawable/dot_red" />
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Drive"
+                        android:textColor="@color/white"
+                        android:textSize="24sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvStatus"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:textColor="#B3FFFFFF"
+                        android:textSize="13sp" />
+                </LinearLayout>
 
                 <TextView
-                    android:id="@+id/tvTimer"
+                    android:id="@+id/btnSettings"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="8dp"
-                    android:fontFeatureSettings="tnum"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:padding="10dp"
+                    android:text="⚙"
                     android:textColor="@color/white"
-                    android:textSize="15sp"
-                    android:textStyle="bold" />
+                    android:textSize="22sp" />
             </LinearLayout>
-        </com.sally.sallycam.GlassPill>
-    </LinearLayout>
+        </com.sally.blur.BlurView>
 
-    <LinearLayout
-        android:id="@+id/bottomArea"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_gravity="bottom"
-        android:gravity="center_horizontal"
-        android:orientation="vertical"
-        android:paddingStart="24dp"
-        android:paddingEnd="24dp"
-        android:paddingBottom="20dp">
-
-        <com.sally.sallycam.ModeSwitcher
-            android:id="@+id/modeSwitch"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content" />
-
-        <LinearLayout
+        <com.sally.blur.BlurView
+            android:id="@+id/filterBar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="22dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
+            android:layout_marginTop="10dp"
+            android:padding="6dp">
 
-            <View
-                android:layout_width="0dp"
-                android:layout_height="52dp"
-                android:layout_weight="1" />
+            <HorizontalScrollView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:scrollbars="none">
 
-            <com.sally.sallycam.ShutterButton
-                android:id="@+id/shutter"
-                android:layout_width="84dp"
-                android:layout_height="84dp"
-                android:contentDescription="@string/shutter" />
+                <LinearLayout
+                    android:id="@+id/chips"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal" />
+            </HorizontalScrollView>
+        </com.sally.blur.BlurView>
 
-            <FrameLayout
-                android:layout_width="0dp"
-                android:layout_height="52dp"
-                android:layout_weight="1">
+        <com.sally.blur.BlurView
+            android:id="@+id/progressCard"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:padding="16dp"
+            android:visibility="gone">
 
-                <com.sally.sallycam.GlassPill
-                    android:id="@+id/btnFlip"
-                    android:layout_width="52dp"
-                    android:layout_height="52dp"
-                    android:layout_gravity="end|center_vertical"
-                    android:contentDescription="@string/flip">
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
 
-                    <ImageView
-                        android:id="@+id/flipIcon"
-                        android:layout_width="24dp"
-                        android:layout_height="24dp"
-                        android:layout_gravity="center"
-                        android:src="@drawable/ic_flip" />
-                </com.sally.sallycam.GlassPill>
-            </FrameLayout>
-        </LinearLayout>
+                <TextView
+                    android:id="@+id/tvProgress"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:textColor="@color/white"
+                    android:textSize="14sp" />
+
+                <ProgressBar
+                    android:id="@+id/pbProgress"
+                    style="?android:attr/progressBarStyleHorizontal"
+                    android:layout_width="match_parent"
+                    android:layout_height="6dp"
+                    android:layout_marginTop="10dp"
+                    android:max="100"
+                    android:progress="0" />
+            </LinearLayout>
+        </com.sally.blur.BlurView>
     </LinearLayout>
+
+    <androidx.recyclerview.widget.RecyclerView
+        android:id="@+id/list"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:clipToPadding="false" />
+
+    <TextView
+        android:id="@+id/tvEmpty"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:gravity="center"
+        android:text="Belum ada file.&#10;Ketuk Unggah file untuk mulai."
+        android:textColor="#B3FFFFFF"
+        android:textSize="15sp"
+        android:visibility="gone" />
+
+    <com.sally.blur.BlurView
+        android:id="@+id/bottomBar"
+        android:layout_width="match_parent"
+        android:layout_height="58dp"
+        android:layout_gravity="bottom"
+        android:layout_marginStart="24dp"
+        android:layout_marginEnd="24dp">
+
+        <TextView
+            android:id="@+id/btnUpload"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="＋  Unggah file"
+            android:textColor="@color/white"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+    </com.sally.blur.BlurView>
 </FrameLayout>

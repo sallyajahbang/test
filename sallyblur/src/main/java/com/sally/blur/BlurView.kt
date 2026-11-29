@@ -7,8 +7,8 @@ import android.widget.FrameLayout
 import kotlin.math.min
 
 /**
- * View kaca. Saat dilampirkan ke window, area-nya didaftarkan ke BlurSurface
- * dan dirender sebagai liquid glass di GPU.
+ * View yang area-nya diblur oleh BlurSurface. Otomatis didaftarkan saat
+ * dilampirkan ke window dan dilepas saat lepas.
  */
 open class BlurView @JvmOverloads constructor(
     context: Context,
@@ -20,10 +20,10 @@ open class BlurView @JvmOverloads constructor(
     private var cornerPx = 0f
     private val fill = GradientDrawable().apply {
         shape = GradientDrawable.RECTANGLE
-        setColor(0x14FFFFFF)
+        setColor(0x1AFFFFFF)
     }
 
-    /** Surface yang menampilkan kaca. */
+    /** Surface yang mem-blur area ini. */
     var surface: BlurSurface? = null
         set(value) {
             if (field === value) return
@@ -32,7 +32,7 @@ open class BlurView @JvmOverloads constructor(
             if (isAttachedToWindow) value?.track(this, radiusArg())
         }
 
-    /** Bentuk kapsul: pil atau lingkaran (kalau sisi sama). */
+    /** Bentuk kapsul: pil, atau lingkaran jika persegi. */
     var capsule: Boolean = false
         set(value) {
             field = value
@@ -40,7 +40,7 @@ open class BlurView @JvmOverloads constructor(
             refreshTrack()
         }
 
-    /** Sudut membulat dalam dp (dipakai bila capsule = false). */
+    /** Sudut membulat dalam dp (dipakai jika capsule = false). */
     var cornerRadiusDp: Float = 0f
         set(value) {
             field = value

@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "com.sally.sallycam"
+    namespace = "com.sally.drive"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.sally.sallycam"
+        applicationId = "com.sally.drive"
         minSdk = 29
         targetSdk = 35
         versionCode = 1
@@ -18,7 +18,7 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug") // ganti dengan keystore sendiri
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 
@@ -38,10 +38,9 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")
-
-    val camerax = "1.4.0"
-    implementation("androidx.camera:camera-core:$camerax")
-    implementation("androidx.camera:camera-camera2:$camerax")
-    implementation("androidx.camera:camera-lifecycle:$camerax")
-    implementation("androidx.camera:camera-video:$camerax")
+    implementation("androidx.recyclerview:recyclerview:1.3.2")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.6")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("androidx.security:security-crypto:1.0.0")
 }

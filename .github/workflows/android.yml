@@ -25,7 +25,6 @@ jobs:
           "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" \
             "ndk;26.1.10909125" "cmake;3.22.1"
 
-      # Menyediakan perintah `gradle` tanpa perlu gradle-wrapper.jar di repo
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.9
@@ -36,5 +35,5 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: SallyCam-debug
+          name: SallyDrive-debug
           path: app/build/outputs/apk/debug/*.apk

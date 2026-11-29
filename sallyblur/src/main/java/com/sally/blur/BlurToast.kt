@@ -6,7 +6,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.TextView
 
-/** Toast kapsul berlatar liquid glass, tampil di dalam layout. */
+/** Toast kapsul dengan blur, tampil di dalam layout. */
 object BlurToast {
     fun show(
         root: FrameLayout,
@@ -31,7 +31,7 @@ object BlurToast {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
-            ).apply { bottomMargin = ctx.dp(200) }
+            ).apply { bottomMargin = ctx.dp(120) }
         )
         box.surface = surface
 

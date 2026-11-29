@@ -1,10 +1,5 @@
-// Pipeline blur + liquid glass untuk Android 10+ (OpenGL ES 2.0 + FBO).
-// Alur per frame:
-//   1. Crop rasio dari texture kamera (OES) -> FBO "sharp"
-//   2. Downsample ke FBO setengah ukuran
-//   3. Kawase blur (ping-pong) sebanyak `passes` kali
-//   4. Komposit: area kaca (rounded rect) memakai blur yang dibiaskan (refraksi),
-//      saturasi, tepi terang (specular) dan dispersi warna di tepi.
+// Blur GPU (Kawase) untuk Android 10+ (OpenGL ES 2.0 + FBO).
+// Sumber bisa kamera (OES) atau gambar statis (2D). Area kaca diblur dan diberi tint.
 #include <jni.h>
 #include <GLES2/gl2.h>
 #include <GLES2/gl2ext.h>
@@ -14,7 +9,7 @@
 
 #define TAG "SallyBlur"
 #define MAX_RECTS 8
-#define PARAM_COUNT 12
+#define PARAM_COUNT 11
 
 namespace {
 
@@ -42,6 +37,22 @@ void main() {
     vec2 uv = (uTexMatrix * vec4(vUv, 0.0, 1.0)).xy;
     uv = (uv - 0.5) * uCrop + 0.5;
     gl_FragColor = texture2D(uTex, uv);
+}
+)";
+
+const char* kCropImgFs = R"(
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+uniform sampler2D uImg;
+uniform vec2 uCrop;
+varying vec2 vUv;
+void main() {
+    vec2 uv = vec2(vUv.x, 1.0 - vUv.y);
+    uv = (uv - 0.5) * uCrop + 0.5;
+    gl_FragColor = texture2D(uImg, uv);
 }
 )";
 
@@ -77,9 +88,6 @@ uniform vec4 uRects[8];     // x, y, w, h (piksel window, origin kiri-bawah)
 uniform float uRadii[8];
 uniform int uCount;
 uniform float uTint;
-uniform float uEdge;        // lebar tepi dalam piksel
-uniform float uRefraction;
-uniform vec2 uViewSize;     // ukuran viewport dalam piksel
 varying vec2 vUv;
 
 float sdRoundBox(vec2 p, vec2 c, vec2 hs, float r) {
@@ -90,63 +98,28 @@ float sdRoundBox(vec2 p, vec2 c, vec2 hs, float r) {
 void main() {
     vec4 sharp = texture2D(uSharp, vUv);
     vec2 p = gl_FragCoord.xy;
-
-    // Cari area kaca terdekat
-    float bestD = 1e6;
-    vec4 bestR = vec4(0.0);
-    float bestRad = 0.0;
+    float mask = 0.0;
     for (int i = 0; i < 8; i++) {
         if (i >= uCount) break;
         vec4 r = uRects[i];
         float rad = min(uRadii[i], min(r.z, r.w) * 0.5);
         float d = sdRoundBox(p, r.xy + r.zw * 0.5, r.zw * 0.5, rad);
-        if (d < bestD) { bestD = d; bestR = r; bestRad = rad; }
+        mask = max(mask, 1.0 - smoothstep(-0.5, 0.5, d));
     }
-    if (bestD > 1.5) {
+    if (mask <= 0.0) {
         gl_FragColor = sharp;
         return;
     }
-    float mask = 1.0 - smoothstep(-0.5, 0.5, bestD);
-
-    // Normal permukaan (arah keluar dari tepi) dari gradien SDF
-    vec2 c = bestR.xy + bestR.zw * 0.5;
-    vec2 hs = bestR.zw * 0.5;
-    vec2 g = vec2(
-        sdRoundBox(p + vec2(1.0, 0.0), c, hs, bestRad) - sdRoundBox(p - vec2(1.0, 0.0), c, hs, bestRad),
-        sdRoundBox(p + vec2(0.0, 1.0), c, hs, bestRad) - sdRoundBox(p - vec2(0.0, 1.0), c, hs, bestRad));
-    vec2 n = normalize(g + vec2(1e-5));
-
-    // Refraksi: sampel ditarik ke arah dalam, makin kuat dekat tepi (efek lensa cembung)
-    float depth = clamp(-bestD / uEdge, 0.0, 1.0);
-    float bulge = pow(1.0 - depth, 2.0);
-    vec2 off = -n * bulge * uRefraction * uEdge * 0.6 / uViewSize;
-    vec3 refr = vec3(
-        texture2D(uBlur, vUv + off * 1.04).r,
-        texture2D(uBlur, vUv + off).g,
-        texture2D(uBlur, vUv + off * 0.96).b);
-
-    // Saturasi naik sedikit, lalu tint putih tipis
-    float lum = dot(refr, vec3(0.299, 0.587, 0.114));
-    refr = mix(vec3(lum), refr, 1.25);
-    vec3 glass = mix(refr, vec3(1.0), uTint);
-
-    // Tepi terang dari arah cahaya kiri-atas + garis tepi halus
-    float rim = 1.0 - smoothstep(0.0, uEdge, -bestD);
-    float spec = pow(max(dot(n, normalize(vec2(-0.45, 0.89))), 0.0), 4.0);
-    float border = 1.0 - smoothstep(0.0, 1.2, abs(bestD));
-    glass += vec3(0.55 * spec * rim + 0.35 * border);
-
-    gl_FragColor = vec4(mix(sharp.rgb, clamp(glass, 0.0, 1.0), mask), 1.0);
+    vec3 blurred = texture2D(uBlur, vUv).rgb;
+    vec3 glass = mix(blurred, vec3(1.0), uTint);
+    gl_FragColor = vec4(mix(sharp.rgb, glass, mask), 1.0);
 }
 )";
 
 struct CropProg { GLuint id = 0; GLint uTex = -1, uTexMatrix = -1, uCrop = -1; };
+struct ImgProg  { GLuint id = 0; GLint uImg = -1, uCrop = -1; };
 struct BlurProg { GLuint id = 0; GLint uTex = -1, uTexel = -1, uOffset = -1; };
-struct CompProg {
-    GLuint id = 0;
-    GLint uSharp = -1, uBlur = -1, uRects = -1, uRadii = -1, uCount = -1,
-          uTint = -1, uEdge = -1, uRefraction = -1, uViewSize = -1;
-};
+struct CompProg { GLuint id = 0; GLint uSharp = -1, uBlur = -1, uRects = -1, uRadii = -1, uCount = -1, uTint = -1; };
 
 struct Target {
     GLuint fbo = 0;
@@ -157,9 +130,11 @@ struct Target {
 
 struct State {
     CropProg crop;
+    ImgProg img;
     BlurProg blur;
     CompProg comp;
     GLuint oes = 0;
+    GLuint imgTex = 0;
     Target sharp;
     Target half[2];
 };
@@ -260,6 +235,10 @@ Java_com_sally_blur_BlurNative_nativeInit(JNIEnv*, jobject) {
     g.crop.uTexMatrix = glGetUniformLocation(g.crop.id, "uTexMatrix");
     g.crop.uCrop = glGetUniformLocation(g.crop.id, "uCrop");
 
+    g.img.id = linkProgram(kVs, kCropImgFs);
+    g.img.uImg = glGetUniformLocation(g.img.id, "uImg");
+    g.img.uCrop = glGetUniformLocation(g.img.id, "uCrop");
+
     g.blur.id = linkProgram(kVs, kBlurFs);
     g.blur.uTex = glGetUniformLocation(g.blur.id, "uTex");
     g.blur.uTexel = glGetUniformLocation(g.blur.id, "uTexel");
@@ -272,9 +251,6 @@ Java_com_sally_blur_BlurNative_nativeInit(JNIEnv*, jobject) {
     g.comp.uRadii = glGetUniformLocation(g.comp.id, "uRadii");
     g.comp.uCount = glGetUniformLocation(g.comp.id, "uCount");
     g.comp.uTint = glGetUniformLocation(g.comp.id, "uTint");
-    g.comp.uEdge = glGetUniformLocation(g.comp.id, "uEdge");
-    g.comp.uRefraction = glGetUniformLocation(g.comp.id, "uRefraction");
-    g.comp.uViewSize = glGetUniformLocation(g.comp.id, "uViewSize");
 
     glGenTextures(1, &g.oes);
     glBindTexture(GL_TEXTURE_EXTERNAL_OES, g.oes);
@@ -282,14 +258,27 @@ Java_com_sally_blur_BlurNative_nativeInit(JNIEnv*, jobject) {
     glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+    glGenTextures(1, &g.imgTex);
+    glBindTexture(GL_TEXTURE_2D, g.imgTex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_2D, 0);
     return static_cast<jint>(g.oes);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_sally_blur_BlurNative_nativeImageTexture(JNIEnv*, jobject) {
+    return static_cast<jint>(g.imgTex);
 }
 
 /**
  * params = [surfW, surfH, srcW, srcH, ratioW, ratioH, radius, passes, tint,
- *           rectCount, edgePx, refraction]
- * srcW/srcH = ukuran buffer kamera (sebelum rotasi). Aspek tampilan dihitung dari
- * matrix SurfaceTexture, sehingga rotasi dan flip sudah ikut diperhitungkan.
+ *           rectCount, imageMode]
+ * imageMode > 0.5: sumber dari gambar (srcW/srcH = ukuran bitmap).
+ * Selain itu sumber dari kamera OES, aspek dihitung dari matrix SurfaceTexture.
  * rects = per region 5 float: x, y, w, h (piksel window), cornerRadius
  */
 extern "C" JNIEXPORT void JNICALL
@@ -297,7 +286,7 @@ Java_com_sally_blur_BlurNative_nativeDraw(JNIEnv* env, jobject,
                                           jfloatArray jTex,
                                           jfloatArray jParams,
                                           jfloatArray jRects) {
-    if (!g.crop.id || !g.blur.id || !g.comp.id || !g.oes) return;
+    if (!g.crop.id || !g.img.id || !g.blur.id || !g.comp.id || !g.oes) return;
 
     GLfloat tm[16];
     env->GetFloatArrayRegion(jTex, 0, 16, tm);
@@ -317,8 +306,7 @@ Java_com_sally_blur_BlurNative_nativeDraw(JNIEnv* env, jobject,
     const float tint = p[8];
     int count = std::min(static_cast<int>(p[9]), MAX_RECTS);
     count = std::min(count, static_cast<int>(env->GetArrayLength(jRects)) / 5);
-    const float edgePx = std::max(p[10], 1.f);
-    const float refraction = p[11];
+    const bool imageMode = p[10] > 0.5f;
 
     GLfloat rects[MAX_RECTS * 4] = {0};
     GLfloat radii[MAX_RECTS] = {0};
@@ -334,7 +322,12 @@ Java_com_sally_blur_BlurNative_nativeDraw(JNIEnv* env, jobject,
         }
     }
 
-    // Letterbox sesuai rasio target (tidak pernah gepeng)
+    if (imageMode) {
+        // Gambar tidak punya transform, jadi matrix identitas
+        for (int i = 0; i < 16; i++) tm[i] = (i % 5 == 0) ? 1.f : 0.f;
+    }
+
+    // Letterbox sesuai rasio target
     const float target = ratioW / ratioH;
     const float screen = static_cast<float>(surfW) / surfH;
     int vw = surfW, vh = surfH;
@@ -345,13 +338,12 @@ Java_com_sally_blur_BlurNative_nativeDraw(JNIEnv* env, jobject,
     const int vx = (surfW - vw) / 2;
     const int vy = (surfH - vh) / 2;
 
-    // Aspek gambar yang benar-benar terlihat, setelah rotasi/flip dari SurfaceTexture.
-    // Extent sumbu layar = jumlah kontribusi dari sumbu buffer.
+    // Aspek yang terlihat, setelah transform (kamera) atau ukuran asli (gambar)
     const float visW = std::fabs(tm[0]) * srcW + std::fabs(tm[4]) * srcH;
     const float visH = std::fabs(tm[1]) * srcW + std::fabs(tm[5]) * srcH;
     const float visA = (visH > 0.f) ? visW / visH : (srcW / srcH);
 
-    // Fill-crop: bagian gambar dipotong agar mengisi viewport tanpa distorsi
+    // Fill-crop: tanpa distorsi
     const float viewA = static_cast<float>(vw) / vh;
     const float cx = visA > viewA ? viewA / visA : 1.f;
     const float cy = visA > viewA ? 1.f : visA / viewA;
@@ -362,15 +354,23 @@ Java_com_sally_blur_BlurNative_nativeDraw(JNIEnv* env, jobject,
     ensureTarget(g.half[0], hw, hh);
     ensureTarget(g.half[1], hw, hh);
 
-    // Pass 1: crop dari OES ke FBO sharp
+    // Pass 1: crop sumber ke FBO sharp
     glBindFramebuffer(GL_FRAMEBUFFER, g.sharp.fbo);
     glViewport(0, 0, vw, vh);
-    glUseProgram(g.crop.id);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_EXTERNAL_OES, g.oes);
-    glUniform1i(g.crop.uTex, 0);
-    glUniformMatrix4fv(g.crop.uTexMatrix, 1, GL_FALSE, tm);
-    glUniform2f(g.crop.uCrop, cx, cy);
+    if (imageMode) {
+        glUseProgram(g.img.id);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, g.imgTex);
+        glUniform1i(g.img.uImg, 0);
+        glUniform2f(g.img.uCrop, cx, cy);
+    } else {
+        glUseProgram(g.crop.id);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_EXTERNAL_OES, g.oes);
+        glUniform1i(g.crop.uTex, 0);
+        glUniformMatrix4fv(g.crop.uTexMatrix, 1, GL_FALSE, tm);
+        glUniform2f(g.crop.uCrop, cx, cy);
+    }
     drawQuad();
 
     // Pass 2..: downsample + Kawase blur ping-pong
@@ -405,9 +405,6 @@ Java_com_sally_blur_BlurNative_nativeDraw(JNIEnv* env, jobject,
     glUniform1fv(g.comp.uRadii, MAX_RECTS, radii);
     glUniform1i(g.comp.uCount, count);
     glUniform1f(g.comp.uTint, tint);
-    glUniform1f(g.comp.uEdge, edgePx);
-    glUniform1f(g.comp.uRefraction, refraction);
-    glUniform2f(g.comp.uViewSize, static_cast<float>(vw), static_cast<float>(vh));
     drawQuad();
     glActiveTexture(GL_TEXTURE0);
 }
