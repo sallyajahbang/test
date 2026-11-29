@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "my-telegram-client"
+rootProject.name = "SallyCam"
 include(":app")

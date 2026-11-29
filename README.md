@@ -1,44 +1,19 @@
-# my-telegram-client
+# SallyCam
 
-Client Telegram pribadi: Kotlin + Jetpack Compose, TDLib via JNI, build dengan GitHub Actions.
+Aplikasi kamera custom untuk Android 10+ (minSdk 29).
 
-## Setup awal
+- UI & kontrol kamera: Kotlin + Camera2 API
+- Pemrosesan filter gambar: C++ (NDK / JNI)
+- Build: GitHub Actions (`.github/workflows/android.yml`)
 
-    git init
-    git add .
-    git commit -m "init"
-    git branch -M main
-    git submodule add https://github.com/tdlib/td.git app/src/main/cpp/td
-    git commit -m "add tdlib submodule"
-
-Jika repo sudah di-clone dari GitHub:
-
-    git clone --recurse-submodules <url-repo-kamu>
-
-Atau setelah clone biasa:
-
-    git submodule update --init --recursive
-
-## Wrapper Gradle
-
-Jalankan sekali di komputer lokal (butuh Gradle terpasang), lalu commit `gradlew` dan folder `gradle/`:
-
-    gradle wrapper --gradle-version 8.11.1
-    git add gradlew gradlew.bat gradle/
-    git commit -m "add gradle wrapper"
-
-## API Telegram
-
-Ambil `api_id` dan `api_hash` dari https://my.telegram.org (menu API development tools).
-Simpan di GitHub Secrets, bukan di kode:
-
-- `TG_API_ID`
-- `TG_API_HASH`
-
-Untuk build lokal, tambahkan di `~/.gradle/gradle.properties` (jangan di repo):
-
-    TG_API_ID=12345678
-    TG_API_HASH=abcdef0123456789abcdef0123456789
+## Fitur
+- Preview kamera (belakang/depan)
+- Ganti kamera
+- Flash / torch
+- Filter foto: None, Grayscale, Warm, Contrast (diproses di native)
+- Simpan ke `Pictures/SallyCam` via MediaStore
 
 ## Build
-Push ke `main` atau jalankan workflow manual di tab Actions. APK ada di Artifacts.
+1. Push repo ke GitHub.
+2. Buka tab Actions, tunggu job selesai.
+3. Download artifact `SallyCam-debug`, install APK di perangkat.
