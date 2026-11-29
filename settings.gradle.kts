@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "SallyCam"
-include(":app")
+include(":app", ":blurkit")
