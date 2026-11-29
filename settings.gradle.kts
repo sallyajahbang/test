@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "VaultLauncher"
-include(":app", ":blurlib")
+rootProject.name = "Sally"
+include(":app")

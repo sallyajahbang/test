@@ -1,4 +1,4 @@
-name: Build APK
+name: Build Sally APK
 
 on:
   push:
@@ -17,7 +17,6 @@ jobs:
           java-version: 17
 
       # ubuntu-latest sudah punya Android SDK, tapi sdkmanager tidak ada di PATH.
-      # Cari sdkmanager dari cmdline-tools terbaru di dalam SDK.
       - name: Install NDK and CMake
         run: |
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -35,5 +34,5 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: vault-launcher-debug
+          name: sally-debug
           path: app/build/outputs/apk/debug/*.apk
