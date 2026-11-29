@@ -19,6 +19,7 @@ import com.sally.blurkit.RealtimeBlur
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.cos
+import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -48,6 +49,14 @@ class CameraRenderer(
     @Volatile var encoderError: String? = null
         private set
     @Volatile var bokehEnabled: Boolean = false
+
+    /** Stabilizer video (giroskop). Hanya berlaku untuk video yang direkam. */
+    @Volatile var stabilizer: Stabilizer? = null
+    @Volatile var stabEnabled: Boolean = false
+    private val identityRot = floatArrayOf(1f, 0f, 0f, 1f)
+    private val zeroOffset = floatArrayOf(0f, 0f)
+    private val stabRot = floatArrayOf(1f, 0f, 0f, 1f)
+    private val stabOffset = floatArrayOf(0f, 0f)
 
     /** Kecerahan keseluruhan, dipakai untuk transisi ganti lensa (0 = hitam, 1 = normal). */
     @Volatile var fade: Float = 1f
@@ -182,7 +191,7 @@ class CameraRenderer(
         target.bind()
         glClear(GL_COLOR_BUFFER_BIT)
         glViewport(fit[0], fit[1], fit[2], fit[3])
-        drawCamera(shader)
+        drawCamera(shader, 1f, identityRot, zeroOffset, 0f)
         if (sampleFocus) {
             sampleFocusColor(fit)
             sampleFocus = false
@@ -256,7 +265,10 @@ class CameraRenderer(
         vt.bind()
         glClear(GL_COLOR_BUFFER_BIT)
         glViewport(fit[0], fit[1], fit[2], fit[3])
-        drawCamera(shader)
+        val scale = stabFor()
+        // Upscale (resolusi video lebih besar dari sumber) diberi sharpening
+        val sharpen = if (max(videoW, videoH) > max(bufW, bufH)) 0.5f else 0f
+        drawCamera(shader, scale, stabRot, stabOffset, sharpen)
 
         if (!EGL14.eglMakeCurrent(display, enc, enc, ctx)) {
             reportError("eglMakeCurrent ke encoder gagal (0x${hex(EGL14.eglGetError())})")
@@ -307,7 +319,13 @@ class CameraRenderer(
     /**
      * Gambar kamera ke scene. Viewport sudah diset pemanggil ke area konten.
      */
-    private fun drawCamera(shader: GlUtil.Shader) {
+    private fun drawCamera(
+        shader: GlUtil.Shader,
+        stabScale: Float,
+        stabRotM: FloatArray,
+        stabOff: FloatArray,
+        sharpen: Float
+    ) {
         // Koreksi rotasi layar saja, karena ST sudah memuat rotasi sensor.
         // Kamera belakang: -displayDegrees, kamera depan: +displayDegrees.
         val theta = Math.toRadians((if (mirror) displayDegrees else -displayDegrees).toDouble())
@@ -326,7 +344,30 @@ class CameraRenderer(
         glUniform1f(shader.loc("uMirror"), if (mirror) 1f else 0f)
         glUniform1i(shader.loc("uMode"), filterMode)
         glUniform1i(shader.loc("uTexture"), 0)
+        glUniformMatrix2fv(shader.loc("uStabRot"), 1, false, stabRotM, 0)
+        glUniform2f(shader.loc("uStabOffset"), stabOff[0], stabOff[1])
+        glUniform1f(shader.loc("uStabScale"), stabScale)
+        glUniform2f(shader.loc("uTexel"), 1f / bufW, 1f / bufH)
+        glUniform1f(shader.loc("uSharpen"), sharpen)
         GlUtil.drawFullQuad(shader.aPosition, shader.aTexCoord)
+    }
+
+    /** Parameter stabilisasi untuk frame video ini. Mengembalikan skala crop. */
+    private fun stabFor(): Float {
+        val s = stabilizer
+        if (!stabEnabled || s == null || !s.available) {
+            stabRot[0] = 1f; stabRot[1] = 0f; stabRot[2] = 0f; stabRot[3] = 1f
+            stabOffset[0] = 0f; stabOffset[1] = 0f
+            return 1f
+        }
+        val c = s.correction()
+        val k = 1f / 1.2f // perkiraan sudut -> pergeseran frame (fraksi lebar)
+        stabOffset[0] = (c[0] * k).coerceIn(-STAB_MAX, STAB_MAX)
+        stabOffset[1] = (c[1] * k).coerceIn(-STAB_MAX, STAB_MAX)
+        val cr = cos(c[2].toDouble()).toFloat()
+        val sr = sin(c[2].toDouble()).toFloat()
+        stabRot[0] = cr; stabRot[1] = sr; stabRot[2] = -sr; stabRot[3] = cr
+        return STAB_SCALE
     }
 
     /**
@@ -440,18 +481,25 @@ class CameraRenderer(
             }
         """.trimIndent()
 
+        private const val STAB_SCALE = 1.15f
+        private const val STAB_MAX = 0.06f
+
         private val VS_CAMERA = """
             attribute vec4 aPosition;
             attribute vec2 aTexCoord;
             uniform mat4 uSTMatrix;
             uniform mat2 uRot;
             uniform float uMirror;
+            uniform mat2 uStabRot;
+            uniform vec2 uStabOffset;
+            uniform float uStabScale;
             varying vec2 vTexCoord;
             void main() {
                 gl_Position = aPosition;
                 vec2 q = aTexCoord;
                 if (uMirror > 0.5) q.x = 1.0 - q.x;
                 q = uRot * (q - 0.5) + 0.5;
+                q = uStabRot * ((q - 0.5) / uStabScale) + 0.5 + uStabOffset;
                 vTexCoord = (uSTMatrix * vec4(q, 0.0, 1.0)).xy;
             }
         """.trimIndent()
@@ -462,8 +510,18 @@ class CameraRenderer(
             varying vec2 vTexCoord;
             uniform samplerExternalOES uTexture;
             uniform int uMode;
+            uniform vec2 uTexel;
+            uniform float uSharpen;
             void main() {
-                vec3 col = texture2D(uTexture, vTexCoord).rgb * 255.0;
+                vec3 col = texture2D(uTexture, vTexCoord).rgb;
+                if (uSharpen > 0.0) {
+                    vec3 n = texture2D(uTexture, vTexCoord + vec2(uTexel.x, 0.0)).rgb
+                           + texture2D(uTexture, vTexCoord - vec2(uTexel.x, 0.0)).rgb
+                           + texture2D(uTexture, vTexCoord + vec2(0.0, uTexel.y)).rgb
+                           + texture2D(uTexture, vTexCoord - vec2(0.0, uTexel.y)).rgb;
+                    col = col + (col - n * 0.25) * uSharpen;
+                }
+                col *= 255.0;
                 if (uMode == 1) {
                     col = vec3(dot(col, vec3(0.299, 0.587, 0.114)));
                 } else if (uMode == 2) {

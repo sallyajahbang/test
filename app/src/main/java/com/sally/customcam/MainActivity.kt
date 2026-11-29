@@ -103,6 +103,8 @@ class MainActivity : AppCompatActivity() {
     private var recording = false
     private var videoRecorder: VideoRecorder? = null
     private var recordStartMs = 0L
+    private var upscaleOn = false
+    private lateinit var stabilizer: Stabilizer
 
     private var lastMediaUri: Uri? = null
     private var lastMediaIsVideo = false
@@ -201,6 +203,8 @@ class MainActivity : AppCompatActivity() {
         binding.glPreview.setEGLContextClientVersion(2)
         binding.glPreview.setEGLConfigChooser(RecordableConfigChooser())
         binding.glPreview.setRenderer(renderer)
+        stabilizer = Stabilizer(this)
+        renderer.stabilizer = stabilizer
         binding.glPreview.renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
 
         binding.glPreview.setOnTouchListener { _, event ->
@@ -216,6 +220,8 @@ class MainActivity : AppCompatActivity() {
         binding.btnTorch.setOnClickListener { toggleTorch() }
         binding.btnFilter.setOnClickListener { cycleFilter() }
         binding.btnBokeh.setOnClickListener { toggleBokeh() }
+        binding.btnStab.setOnClickListener { toggleStab() }
+        binding.btnUpscale.setOnClickListener { toggleUpscale() }
         binding.btnAspect.setOnClickListener { showAspectDialog() }
         binding.modePhoto.setOnClickListener { setMode(Mode.PHOTO) }
         binding.modeVideo.setOnClickListener { setMode(Mode.VIDEO) }
@@ -277,6 +283,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         startBackgroundThread()
         binding.glPreview.onResume()
+        stabilizer.start()
         if (!hasCameraPermission()) {
             permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
         } else {
@@ -288,6 +295,7 @@ class MainActivity : AppCompatActivity() {
         if (recording) stopVideo()
         closeCamera()
         previewSurface = null
+        stabilizer.stop()
         binding.glPreview.onPause()
         stopBackgroundThread()
         super.onPause()
@@ -647,6 +655,26 @@ class MainActivity : AppCompatActivity() {
         binding.glPreview.requestRender()
     }
 
+    private fun toggleStab() {
+        if (!stabilizer.available) {
+            toast("Giroskop tidak tersedia di perangkat ini")
+            return
+        }
+        renderer.stabEnabled = !renderer.stabEnabled
+        binding.btnStab.alpha = if (renderer.stabEnabled) 1f else 0.5f
+        toast(if (renderer.stabEnabled) "Stabilizer video aktif" else "Stabilizer nonaktif")
+    }
+
+    private fun toggleUpscale() {
+        if (recording) {
+            toast("Tidak bisa mengubah kualitas saat merekam")
+            return
+        }
+        upscaleOn = !upscaleOn
+        binding.btnUpscale.alpha = if (upscaleOn) 1f else 0.5f
+        toast(if (upscaleOn) "Rekam 4K (upscale)" else "Rekam 1080p")
+    }
+
     private fun setMode(m: Mode) {
         if (recording || mode == m) return
         mode = m
@@ -903,7 +931,7 @@ class MainActivity : AppCompatActivity() {
     /** Ukuran video: sisi pendek 1080, arah mengikuti orientasi konten. */
     private fun videoSize(): Pair<Int, Int> {
         val ratio = aspectOption.ratio
-        val short = 1080
+        val short = if (upscaleOn) 2160 else 1080
         var long = (short * ratio).roundToInt()
         if (long % 2 != 0) long += 1
         return if (renderer.isContentPortrait()) short to long else long to short
@@ -914,13 +942,26 @@ class MainActivity : AppCompatActivity() {
             showMessage("Kamera belum siap", "Tunggu sebentar sampai preview muncul, lalu coba lagi.")
             return
         }
-        val (vw, vh) = videoSize()
         val withAudio = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
 
-        val rec = VideoRecorder(this)
-        val surface = rec.prepare(vw, vh, withAudio)
-        if (surface == null) {
+        var (vw, vh) = videoSize()
+        var rec = VideoRecorder(this)
+        var surface = rec.prepare(vw, vh, withAudio, bitrateFor(vw, vh))
+        if (surface == null && upscaleOn) {
+            // Perangkat tidak sanggup 4K: kembali ke 1080p
+            rec.cancel()
+            upscaleOn = false
+            binding.btnUpscale.alpha = 0.5f
+            toast("4K tidak didukung di perangkat ini, memakai 1080p")
+            val size = videoSize()
+            vw = size.first
+            vh = size.second
+            rec = VideoRecorder(this)
+            surface = rec.prepare(vw, vh, withAudio, bitrateFor(vw, vh))
+        }
+        val recSurface = surface
+        if (recSurface == null) {
             showMessage("Gagal menyiapkan perekam", "Periksa ruang penyimpanan dan coba lagi.")
             return
         }
@@ -938,14 +979,19 @@ class MainActivity : AppCompatActivity() {
         binding.recordTimer.post(timerTick)
         updateModeUi()
 
+        val w = vw
+        val h = vh
         // Encoder dipasang setelah MediaRecorder berjalan. Jika gagal, rekaman dihentikan dan error ditampilkan.
         binding.glPreview.queueEvent {
-            val err = renderer.startEncoder(surface, vw, vh)
+            val err = renderer.startEncoder(recSurface, w, h)
             if (err != null) {
                 runOnUiThread { if (recording) stopVideo() }
             }
         }
     }
+
+    /** Bitrate: 4K butuh lebih besar dari 1080p. */
+    private fun bitrateFor(w: Int, h: Int): Int = if (min(w, h) >= 2160) 40_000_000 else 12_000_000
 
     private fun stopVideo() {
         val latch = CountDownLatch(1)

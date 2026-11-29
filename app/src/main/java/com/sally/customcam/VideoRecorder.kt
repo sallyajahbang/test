@@ -26,7 +26,7 @@ class VideoRecorder(private val context: Context) {
         private set
 
     /** Menyiapkan perekam. Mengembalikan Surface input video, atau null jika gagal. */
-    fun prepare(width: Int, height: Int, withAudio: Boolean): Surface? {
+    fun prepare(width: Int, height: Int, withAudio: Boolean, bitrate: Int): Surface? {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, "SallyCam_VID_${System.currentTimeMillis()}.mp4")
@@ -55,7 +55,7 @@ class VideoRecorder(private val context: Context) {
             rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             rec.setOutputFile(descriptor.fileDescriptor)
             rec.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
-            rec.setVideoEncodingBitRate(12_000_000)
+            rec.setVideoEncodingBitRate(bitrate)
             rec.setVideoFrameRate(30)
             rec.setVideoSize(width, height)
             if (withAudio) {
