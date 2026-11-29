@@ -12,6 +12,7 @@ import android.graphics.ImageFormat
 import android.graphics.Matrix
 import android.graphics.Rect
 import android.graphics.SurfaceTexture
+import android.graphics.Typeface
 import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
@@ -28,15 +29,16 @@ import android.os.HandlerThread
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Size
+import android.view.Gravity
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.Surface
 import android.view.View
+import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
-import android.widget.PopupMenu
+import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -52,6 +54,9 @@ import kotlin.math.roundToInt
 class MainActivity : AppCompatActivity() {
 
     private enum class Mode { PHOTO, VIDEO }
+
+    /** Rasio lebar/tinggi (landscape) dengan labelnya. */
+    private data class AspectOption(val label: String, val ratio: Float)
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var renderer: CameraRenderer
@@ -73,7 +78,7 @@ class MainActivity : AppCompatActivity() {
 
     private var isFrontCamera = false
     private var torchOn = false
-    private var aspectIndex = 0
+    private var aspectOption = AspectOption("4:3", 4f / 3f)
     private var mode = Mode.PHOTO
     private var recording = false
     private var videoRecorder: VideoRecorder? = null
@@ -82,8 +87,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var bgThread: HandlerThread
     private lateinit var bgHandler: Handler
 
-    /** Rasio lebar/tinggi (landscape) dan labelnya. */
-    private val aspects = listOf(4f / 3f to "4:3", 16f / 9f to "16:9", 1f to "1:1")
+    private val presetAspects = listOf(
+        AspectOption("4:3", 4f / 3f),
+        AspectOption("16:9", 16f / 9f),
+        AspectOption("1:1", 1f),
+        AspectOption("3:2", 3f / 2f),
+        AspectOption("18:9", 2f)
+    )
     private val zoomPresets = listOf(1f, 2f, 3f, 5f, 10f)
     private val filterNames = arrayOf("None", "Grayscale", "Warm", "Contrast")
 
@@ -116,8 +126,9 @@ class MainActivity : AppCompatActivity() {
             if (result[Manifest.permission.CAMERA] == true) {
                 startIfReady()
             } else {
-                toast("Izin kamera ditolak")
-                finish()
+                showMessage("Izin kamera diperlukan", "Aplikasi ini butuh akses kamera untuk berjalan.") {
+                    finish()
+                }
             }
         }
 
@@ -136,6 +147,13 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
+    private val toastHide = Runnable {
+        binding.toastView.animate().alpha(0f).setDuration(220).withEndAction {
+            binding.toastView.visibility = View.GONE
+            updateBlurRegions()
+        }.start()
+    }
+
     private val resetFocusRunnable = Runnable { resetContinuousFocus() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -151,6 +169,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
         binding.glPreview.setEGLContextClientVersion(2)
+        // Konfigurasi harus sama dengan EGL config perekaman (RGB888 tanpa depth)
+        binding.glPreview.setEGLConfigChooser(8, 8, 8, 0, 0, 0)
         binding.glPreview.setRenderer(renderer)
         binding.glPreview.renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
 
@@ -167,9 +187,13 @@ class MainActivity : AppCompatActivity() {
         binding.btnTorch.setOnClickListener { toggleTorch() }
         binding.btnFilter.setOnClickListener { cycleFilter() }
         binding.btnBokeh.setOnClickListener { toggleBokeh() }
-        binding.btnAspect.setOnClickListener { showAspectMenu(it) }
+        binding.btnAspect.setOnClickListener { showAspectDialog() }
         binding.modePhoto.setOnClickListener { setMode(Mode.PHOTO) }
         binding.modeVideo.setOnClickListener { setMode(Mode.VIDEO) }
+
+        binding.overlay.setOnClickListener { hideOverlay() }
+        binding.dialogButton.setOnClickListener { hideOverlay() }
+        binding.customApply.setOnClickListener { applyCustomAspect() }
 
         updateModeUi()
         updateDisplayRotation()
@@ -179,6 +203,8 @@ class MainActivity : AppCompatActivity() {
         binding.modeRow.addOnLayoutChangeListener(relayout)
         binding.zoomList.addOnLayoutChangeListener(relayout)
         binding.bottomBar.addOnLayoutChangeListener(relayout)
+        binding.toastView.addOnLayoutChangeListener(relayout)
+        binding.dialogCard.addOnLayoutChangeListener(relayout)
         binding.glPreview.addOnLayoutChangeListener(relayout)
     }
 
@@ -247,7 +273,7 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("MissingPermission")
     private fun openCamera() {
         val id = pickCameraId(isFrontCamera) ?: run {
-            toast("Kamera tidak ditemukan")
+            showMessage("Kamera tidak ditemukan", "Perangkat ini tidak memiliki kamera yang bisa dipakai.")
             return
         }
         val chars = cameraManager.getCameraCharacteristics(id)
@@ -256,7 +282,7 @@ class MainActivity : AppCompatActivity() {
         maxZoom = min(chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f, 8f)
 
         val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return
-        val ratio = aspects[aspectIndex].first
+        val ratio = aspectOption.ratio
         val previewSize = pickSize(
             map.getOutputSizes(SurfaceTexture::class.java) ?: emptyArray(), ratio, 1920
         ) ?: Size(1280, 720)
@@ -331,7 +357,6 @@ class MainActivity : AppCompatActivity() {
         try {
             val builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                 addTarget(surface)
-                // Autofokus kontinu sebagai default
                 set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
                 set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
                 set(CaptureRequest.FLASH_MODE, flashMode())
@@ -451,7 +476,7 @@ class MainActivity : AppCompatActivity() {
             val preset = chip.tag as Float
             val selected = abs(zoomRatio - preset) < 0.1f
             chip.setTextColor(if (selected) Color.parseColor("#FFD60A") else Color.argb(190, 255, 255, 255))
-            chip.setTypeface(chip.typeface, if (selected) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+            chip.setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
         }
     }
 
@@ -493,26 +518,6 @@ class MainActivity : AppCompatActivity() {
         binding.glPreview.requestRender()
     }
 
-    private fun showAspectMenu(anchor: View) {
-        if (recording) {
-            toast("Tidak bisa mengubah rasio saat merekam")
-            return
-        }
-        PopupMenu(this, anchor).apply {
-            aspects.forEachIndexed { i, pair -> menu.add(0, i, i, pair.second) }
-            menu.setGroupCheckable(0, true, true)
-            menu.findItem(aspectIndex)?.isChecked = true
-            setOnMenuItemClickListener { item ->
-                if (item.itemId != aspectIndex) {
-                    aspectIndex = item.itemId
-                    restartCamera()
-                }
-                true
-            }
-            show()
-        }
-    }
-
     private fun setMode(m: Mode) {
         if (recording || mode == m) return
         mode = m
@@ -535,6 +540,117 @@ class MainActivity : AppCompatActivity() {
         binding.btnAspect.isEnabled = !recording
         binding.modePhoto.isEnabled = !recording
         binding.modeVideo.isEnabled = !recording
+    }
+
+    // ---------- Dialog & toast custom ----------
+
+    /** Toast custom: pill blur yang memudar sendiri. */
+    private fun toast(msg: String) = runOnUiThread {
+        binding.toastView.animate().cancel()
+        binding.toastView.removeCallbacks(toastHide)
+        binding.toastView.text = msg
+        binding.toastView.alpha = 0f
+        binding.toastView.visibility = View.VISIBLE
+        binding.toastView.animate().alpha(1f).setDuration(180).start()
+        binding.toastView.postDelayed(toastHide, 1800)
+        updateBlurRegions()
+    }
+
+    /** Dialog pesan custom (judul, pesan, tombol OK). */
+    private fun showMessage(title: String, message: String, onDismiss: (() -> Unit)? = null) = runOnUiThread {
+        binding.dialogTitle.text = title
+        binding.dialogMessage.text = message
+        binding.dialogMessage.visibility = View.VISIBLE
+        binding.dialogOptions.visibility = View.GONE
+        binding.customPanel.visibility = View.GONE
+        binding.dialogButton.text = "OK"
+        binding.dialogButton.visibility = View.VISIBLE
+        binding.dialogButton.setOnClickListener {
+            hideOverlay()
+            onDismiss?.invoke()
+        }
+        showOverlay()
+    }
+
+    /** Popup pemilih rasio: daftar preset + opsi kustom. */
+    private fun showAspectDialog() {
+        if (recording) {
+            toast("Tidak bisa mengubah rasio saat merekam")
+            return
+        }
+        binding.dialogTitle.text = "Pilih rasio"
+        binding.dialogMessage.visibility = View.GONE
+        binding.dialogButton.visibility = View.GONE
+        binding.customPanel.visibility = View.GONE
+        binding.dialogOptions.removeAllViews()
+        binding.dialogOptions.visibility = View.VISIBLE
+
+        presetAspects.forEach { option ->
+            addOptionRow(option.label, option == aspectOption) { applyAspect(option) }
+        }
+        val isCustom = presetAspects.none { it == aspectOption }
+        addOptionRow("Kustom", isCustom) {
+            binding.dialogOptions.visibility = View.GONE
+            binding.customPanel.visibility = View.VISIBLE
+            binding.dialogTitle.text = "Rasio kustom"
+            updateBlurRegions()
+        }
+        showOverlay()
+    }
+
+    private fun addOptionRow(label: String, selected: Boolean, onClick: () -> Unit) {
+        val row = TextView(this).apply {
+            text = if (selected) "✓   $label" else label
+            textSize = 16f
+            gravity = Gravity.CENTER
+            setTextColor(if (selected) Color.parseColor("#FFD60A") else Color.WHITE)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            setOnClickListener { onClick() }
+        }
+        binding.dialogOptions.addView(
+            row,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        )
+    }
+
+    private fun applyCustomAspect() {
+        val w = binding.customW.text.toString().toFloatOrNull()
+        val h = binding.customH.text.toString().toFloatOrNull()
+        if (w == null || h == null || w <= 0f || h <= 0f) {
+            toast("Masukkan angka lebar dan tinggi")
+            return
+        }
+        val ratio = w / h
+        if (ratio !in 0.4f..2.5f) {
+            toast("Rasio harus di antara 0,4 dan 2,5")
+            return
+        }
+        applyAspect(AspectOption("${binding.customW.text}:${binding.customH.text}", ratio))
+    }
+
+    private fun applyAspect(option: AspectOption) {
+        hideOverlay()
+        if (option.ratio == aspectOption.ratio) return
+        aspectOption = option
+        restartCamera()
+    }
+
+    private fun showOverlay() {
+        binding.overlay.animate().cancel()
+        binding.overlay.alpha = 0f
+        binding.overlay.visibility = View.VISIBLE
+        binding.overlay.animate().alpha(1f).setDuration(180).start()
+        updateBlurRegions()
+    }
+
+    private fun hideOverlay() {
+        if (binding.overlay.visibility != View.VISIBLE) return
+        binding.overlay.animate().cancel()
+        binding.overlay.animate().alpha(0f).setDuration(150).withEndAction {
+            binding.overlay.visibility = View.GONE
+            binding.customPanel.visibility = View.GONE
+            updateBlurRegions()
+        }.start()
     }
 
     // ---------- Autofokus ----------
@@ -650,7 +766,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Ukuran video: sisi pendek 1080, arah mengikuti orientasi konten. */
     private fun videoSize(): Pair<Int, Int> {
-        val ratio = aspects[aspectIndex].first
+        val ratio = aspectOption.ratio
         val short = 1080
         var long = (short * ratio).roundToInt()
         if (long % 2 != 0) long += 1
@@ -659,7 +775,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun startVideo() {
         if (cameraDevice == null || captureSession == null) {
-            toast("Kamera belum siap")
+            showMessage("Kamera belum siap", "Tunggu sebentar sampai preview muncul, lalu coba lagi.")
             return
         }
         val (vw, vh) = videoSize()
@@ -669,25 +785,30 @@ class MainActivity : AppCompatActivity() {
         val rec = VideoRecorder(this)
         val surface = rec.prepare(vw, vh, withAudio)
         if (surface == null) {
-            toast("Gagal menyiapkan perekam")
+            showMessage("Gagal menyiapkan perekam", "Periksa ruang penyimpanan dan coba lagi.")
             return
         }
         try {
             rec.start()
         } catch (e: Exception) {
             rec.cancel()
-            toast("Gagal mulai merekam")
+            showMessage("Gagal mulai merekam", e.message ?: "Perekam tidak bisa dijalankan.")
             return
         }
         videoRecorder = rec
-        // Encoder baru dipasang setelah MediaRecorder berjalan, agar buffer tidak macet
-        binding.glPreview.queueEvent { renderer.startEncoder(surface, vw, vh) }
-
         recording = true
         recordStartMs = SystemClock.elapsedRealtime()
         binding.recordTimer.visibility = View.VISIBLE
         binding.recordTimer.post(timerTick)
         updateModeUi()
+
+        // Encoder dipasang setelah MediaRecorder berjalan. Jika gagal, rekaman dihentikan dan error ditampilkan.
+        binding.glPreview.queueEvent {
+            val err = renderer.startEncoder(surface, vw, vh)
+            if (err != null) {
+                runOnUiThread { if (recording) stopVideo() }
+            }
+        }
     }
 
     private fun stopVideo() {
@@ -698,23 +819,35 @@ class MainActivity : AppCompatActivity() {
         }
         latch.await(1, TimeUnit.SECONDS)
 
-        val saved = videoRecorder?.stop() ?: false
+        val encErr = renderer.encoderError
+        val rec = videoRecorder
+        val recErr = if (rec == null) "Perekam tidak aktif" else rec.stop()
         videoRecorder = null
         recording = false
         binding.recordTimer.removeCallbacks(timerTick)
         binding.recordTimer.visibility = View.GONE
         updateModeUi()
-        toast(if (saved) "Video tersimpan di Movies/SallyCam" else "Video gagal disimpan")
+
+        val reason = encErr ?: recErr
+        if (reason == null) {
+            toast("Video tersimpan di Movies/SallyCam")
+        } else {
+            showMessage("Video gagal disimpan", reason)
+        }
     }
 
-    // ---------- Blur toolbar ----------
+    // ---------- Blur toolbar & overlay ----------
 
     private fun updateBlurRegions() {
         val glLoc = IntArray(2)
         binding.glPreview.getLocationInWindow(glLoc)
         val glHeight = binding.glPreview.height.toFloat()
 
-        renderer.regions = listOf(binding.topBar, binding.modeRow, binding.zoomList, binding.bottomBar)
+        val views = mutableListOf(binding.topBar, binding.modeRow, binding.zoomList, binding.bottomBar)
+        if (binding.toastView.visibility == View.VISIBLE) views.add(binding.toastView)
+        if (binding.overlay.visibility == View.VISIBLE) views.add(binding.dialogCard)
+
+        renderer.regions = views
             .filter { it.width > 0 && it.height > 0 }
             .map { v ->
                 val loc = IntArray(2)
@@ -787,10 +920,6 @@ class MainActivity : AppCompatActivity() {
             resolver.delete(uri, null, null)
             toast("Gagal menyimpan foto")
         }
-    }
-
-    private fun toast(msg: String) = runOnUiThread {
-        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()

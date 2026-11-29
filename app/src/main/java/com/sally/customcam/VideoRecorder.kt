@@ -6,7 +6,10 @@ import android.media.MediaRecorder
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
+import android.util.Log
 import android.view.Surface
+
+private const val REC_TAG = "SallyCam"
 
 /**
  * Pembungkus MediaRecorder. Sumber video berupa Surface, jadi frame hasil
@@ -27,9 +30,15 @@ class VideoRecorder(private val context: Context) {
             put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/SallyCam")
             put(MediaStore.Video.Media.IS_PENDING, 1)
         }
-        val newUri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+        val newUri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+        if (newUri == null) {
+            Log.e(REC_TAG, "Gagal membuat entri MediaStore")
+            return null
+        }
         uri = newUri
-        val descriptor = resolver.openFileDescriptor(newUri, "rw") ?: run {
+        val descriptor = resolver.openFileDescriptor(newUri, "rw")
+        if (descriptor == null) {
+            Log.e(REC_TAG, "Gagal membuka file untuk video")
             cancel()
             return null
         }
@@ -53,6 +62,7 @@ class VideoRecorder(private val context: Context) {
             }
             rec.prepare()
         } catch (e: Exception) {
+            Log.e(REC_TAG, "MediaRecorder prepare gagal", e)
             rec.release()
             cancel()
             return null
@@ -65,29 +75,36 @@ class VideoRecorder(private val context: Context) {
         recorder?.start()
     }
 
-    /** Hentikan dan simpan. Mengembalikan false jika rekaman gagal (mis. terlalu singkat). */
-    fun stop(): Boolean {
-        val rec = recorder ?: return false
-        var ok = true
+    /**
+     * Hentikan dan simpan. Mengembalikan null jika berhasil,
+     * atau pesan penyebab gagal.
+     */
+    fun stop(): String? {
+        val rec = recorder ?: return "Perekam tidak aktif"
+        var error: String? = null
         try {
             rec.stop()
         } catch (e: RuntimeException) {
-            ok = false
+            error = "MediaRecorder gagal berhenti: ${e.message ?: "tidak diketahui"}. " +
+                "Biasanya karena rekaman terlalu singkat atau tidak ada frame video yang masuk."
+            Log.e(REC_TAG, error, e)
         }
         rec.release()
         recorder = null
         closeDescriptor()
 
-        val target = uri ?: return false
+        val target = uri
         uri = null
+        if (target == null) return error ?: "URI video tidak ditemukan"
+
         val resolver = context.contentResolver
-        if (ok) {
+        if (error == null) {
             val values = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
             resolver.update(target, values, null, null)
         } else {
             resolver.delete(target, null, null)
         }
-        return ok
+        return error
     }
 
     /** Batalkan dan hapus berkas yang sedang dibuat. */
@@ -96,6 +113,7 @@ class VideoRecorder(private val context: Context) {
             try {
                 it.release()
             } catch (e: Exception) {
+                Log.w(REC_TAG, "release gagal", e)
             }
         }
         recorder = null
@@ -108,6 +126,7 @@ class VideoRecorder(private val context: Context) {
         try {
             pfd?.close()
         } catch (e: Exception) {
+            Log.w(REC_TAG, "close descriptor gagal", e)
         }
         pfd = null
     }

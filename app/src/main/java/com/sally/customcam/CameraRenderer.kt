@@ -9,6 +9,7 @@ import android.opengl.EGLSurface
 import android.opengl.GLES11Ext
 import android.opengl.GLES20.*
 import android.opengl.GLSurfaceView
+import android.util.Log
 import android.view.Surface
 import com.sally.blurkit.BlurRegion
 import com.sally.blurkit.GlUtil
@@ -18,6 +19,8 @@ import javax.microedition.khronos.opengles.GL10
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
+
+private const val TAG = "SallyCam"
 
 /**
  * Renderer preview & perekaman:
@@ -39,6 +42,9 @@ class CameraRenderer(
     @Volatile var filterMode: Int = 0
     @Volatile var regions: List<BlurRegion> = emptyList()
     @Volatile var displayDegrees: Int = 0
+    /** Error encoder terakhir (null = tidak ada). */
+    @Volatile var encoderError: String? = null
+        private set
     @Volatile var bokehEnabled: Boolean = false
 
     /** Geser preview ke atas, fraksi dari tinggi view. */
@@ -162,16 +168,27 @@ class CameraRenderer(
 
     // ---------- Perekaman ----------
 
-    /** Dipanggil di GL thread (glView.queueEvent). Surface berasal dari MediaRecorder. */
-    fun startEncoder(recorderSurface: Surface, w: Int, h: Int) {
+    /**
+     * Dipanggil di GL thread (glView.queueEvent). Surface berasal dari MediaRecorder.
+     * Mengembalikan pesan error, atau null jika berhasil.
+     */
+    fun startEncoder(recorderSurface: Surface, w: Int, h: Int): String? {
+        encoderError = null
         val display = EGL14.eglGetCurrentDisplay()
         val ctx = EGL14.eglGetCurrentContext()
+        if (display == EGL14.EGL_NO_DISPLAY || ctx == EGL14.EGL_NO_CONTEXT) {
+            return reportError("Konteks EGL tidak aktif")
+        }
         eglDisplay = display
         eglContext = ctx
+
         val config = chooseRecordableConfig(display)
-        encSurface = EGL14.eglCreateWindowSurface(
-            display, config, recorderSurface, intArrayOf(EGL14.EGL_NONE), 0
-        )
+            ?: return reportError("EGL config perekaman tidak tersedia (0x${hex(EGL14.eglGetError())})")
+        val surf = EGL14.eglCreateWindowSurface(display, config, recorderSurface, intArrayOf(EGL14.EGL_NONE), 0)
+        if (surf == null || surf == EGL14.EGL_NO_SURFACE) {
+            return reportError("eglCreateWindowSurface gagal (0x${hex(EGL14.eglGetError())})")
+        }
+        encSurface = surf
         videoW = w
         videoH = h
         videoTarget?.release()
@@ -182,6 +199,8 @@ class CameraRenderer(
             it.setSize(w, h)
         }
         encoding = true
+        Log.i(TAG, "Encoder mulai ${w}x${h}")
+        return null
     }
 
     /** Dipanggil di GL thread. Mengembalikan konteks ke surface preview. */
@@ -189,14 +208,14 @@ class CameraRenderer(
         encoding = false
         val display = eglDisplay ?: return
         val ctx = eglContext
-        val preview = previewEglSurface ?: EGL14.EGL_NO_SURFACE
-        EGL14.eglMakeCurrent(display, preview, preview, ctx)
+        restorePreview()
         encSurface?.let { EGL14.eglDestroySurface(display, it) }
         encSurface = null
         videoTarget?.release()
         videoTarget = null
         blurVideo?.release()
         blurVideo = null
+        Log.i(TAG, "Encoder berhenti")
     }
 
     private fun drawEncoderFrame(shader: GlUtil.Shader) {
@@ -212,27 +231,53 @@ class CameraRenderer(
         glViewport(fit[0], fit[1], fit[2], fit[3])
         drawCamera(shader)
 
-        EGL14.eglMakeCurrent(display, enc, enc, ctx)
+        if (!EGL14.eglMakeCurrent(display, enc, enc, ctx)) {
+            reportError("eglMakeCurrent ke encoder gagal (0x${hex(EGL14.eglGetError())})")
+            restorePreview()
+            return
+        }
         presentToScreen(vt.texture, vb, videoW, videoH, fit, emptyList())
         EGLExt.eglPresentationTimeANDROID(display, enc, System.nanoTime())
-        EGL14.eglSwapBuffers(display, enc)
-        val preview = previewEglSurface ?: EGL14.EGL_NO_SURFACE
-        EGL14.eglMakeCurrent(display, preview, preview, ctx)
+        if (!EGL14.eglSwapBuffers(display, enc)) {
+            reportError("eglSwapBuffers ke encoder gagal (0x${hex(EGL14.eglGetError())})")
+        }
+        restorePreview()
     }
 
-    private fun chooseRecordableConfig(display: EGLDisplay): android.opengl.EGLConfig {
+    private fun restorePreview() {
+        val display = eglDisplay ?: return
+        val preview = previewEglSurface ?: EGL14.EGL_NO_SURFACE
+        EGL14.eglMakeCurrent(display, preview, preview, eglContext)
+    }
+
+    private fun reportError(msg: String): String {
+        if (encoderError == null) {
+            encoderError = msg
+            Log.e(TAG, msg)
+        }
+        return msg
+    }
+
+    private fun hex(v: Int): String = Integer.toHexString(v)
+
+    private fun chooseRecordableConfig(display: EGLDisplay): android.opengl.EGLConfig? {
+        // Atribut disamakan dengan konfigurasi GLSurfaceView (RGB888, tanpa depth/stencil)
         val attribs = intArrayOf(
             EGL14.EGL_RED_SIZE, 8,
             EGL14.EGL_GREEN_SIZE, 8,
             EGL14.EGL_BLUE_SIZE, 8,
+            EGL14.EGL_ALPHA_SIZE, 0,
+            EGL14.EGL_DEPTH_SIZE, 0,
+            EGL14.EGL_STENCIL_SIZE, 0,
             EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+            EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
             EGLExt.EGL_RECORDABLE_ANDROID, 1,
             EGL14.EGL_NONE
         )
         val configs = arrayOfNulls<android.opengl.EGLConfig>(1)
         val num = IntArray(1)
-        EGL14.eglChooseConfig(display, attribs, 0, configs, 0, 1, num, 0)
-        return configs[0] ?: error("Tidak ada EGL config untuk perekaman")
+        if (!EGL14.eglChooseConfig(display, attribs, 0, configs, 0, 1, num, 0) || num[0] == 0) return null
+        return configs[0]
     }
 
     // ---------- Pipeline ----------
