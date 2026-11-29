@@ -117,8 +117,8 @@ class MainActivity : AppCompatActivity() {
     private fun refresh() {
         val byPkg = allApps.associateBy { it.packageName }
         val home = prefs.pinned().mapNotNull { byPkg[it] }
-        homeAdapter.submit(home)
-        drawerAdapter.submit(allApps)
+        homeAdapter.submitList(home)
+        drawerAdapter.submitList(allApps)
         emptyHint.visibility = if (home.isEmpty()) View.VISIBLE else View.GONE
     }
 
