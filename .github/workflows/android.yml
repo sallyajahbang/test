@@ -57,6 +57,9 @@ jobs:
             make install_dev
           done
 
+      - name: Install TDLib host build tools
+        run: sudo apt-get update && sudo apt-get install -y gperf
+
       - name: Generate TDLib sources (host build)
         run: |
           cd app/src/main/cpp/td
