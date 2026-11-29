@@ -33,6 +33,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.util.Log
 import android.util.Size
 import android.view.Choreographer
 import android.view.GestureDetector
@@ -1031,42 +1032,51 @@ class MainActivity : AppCompatActivity() {
 
     /** Viewer terbuka dari posisi thumbnail: bergeser ke tengah sambil membesar. */
     private fun openViewer() {
-        val uri = lastMediaUri ?: run {
-            toast("Belum ada hasil")
-            return
-        }
-        val img = binding.viewerImage
-        val vw = binding.viewer.width.toFloat()
-        val vh = binding.viewer.height.toFloat()
-        val thumbCx = thumbCenterInViewer().first
-        val thumbCy = thumbCenterInViewer().second
-        val scale = binding.btnThumb.width.toFloat() / vw
+        try {
+            val uri = lastMediaUri ?: run {
+                toast("Belum ada hasil")
+                return
+            }
+            val thumb = binding.btnThumb
+            val vw = binding.root.width.toFloat()
+            val vh = binding.root.height.toFloat()
+            if (vw <= 0f || vh <= 0f || thumb.width <= 0) {
+                toast("Layar belum siap, coba lagi")
+                return
+            }
+            val img = binding.viewerImage
+            val (thumbCx, thumbCy) = thumbCenterInRoot()
+            val scale = thumb.width.toFloat() / vw
 
-        binding.btnThumb.drawable?.let { img.setImageDrawable(it) }
-        img.visibility = View.VISIBLE
-        binding.viewerVideo.visibility = View.GONE
-        img.translationX = thumbCx - vw / 2f
-        img.translationY = thumbCy - vh / 2f
-        img.scaleX = scale
-        img.scaleY = scale
+            thumb.drawable?.let { img.setImageDrawable(it) }
+            img.visibility = View.VISIBLE
+            binding.viewerVideo.visibility = View.GONE
+            img.translationX = thumbCx - vw / 2f
+            img.translationY = thumbCy - vh / 2f
+            img.scaleX = scale
+            img.scaleY = scale
 
-        binding.viewer.alpha = 0f
-        binding.viewer.visibility = View.VISIBLE
-        binding.viewer.animate().alpha(1f).setDuration(260).start()
-        img.animate()
-            .translationX(0f).translationY(0f).scaleX(1f).scaleY(1f)
-            .setDuration(340)
-            .setInterpolator(DecelerateInterpolator())
-            .withEndAction { if (lastMediaIsVideo) showVideo(uri) }
-            .start()
+            binding.viewer.alpha = 0f
+            binding.viewer.visibility = View.VISIBLE
+            binding.viewer.animate().alpha(1f).setDuration(260).start()
+            img.animate()
+                .translationX(0f).translationY(0f).scaleX(1f).scaleY(1f)
+                .setDuration(340)
+                .setInterpolator(DecelerateInterpolator())
+                .withEndAction { if (lastMediaIsVideo) showVideo(uri) }
+                .start()
 
-        ioExecutor.execute {
-            val big = loadThumb(uri, 1440)
-            runOnUiThread {
-                if (big != null && binding.viewer.visibility == View.VISIBLE && !lastMediaIsVideo) {
-                    img.setImageBitmap(big)
+            ioExecutor.execute {
+                val big = loadThumb(uri, 1440)
+                runOnUiThread {
+                    if (big != null && binding.viewer.visibility == View.VISIBLE && !lastMediaIsVideo) {
+                        img.setImageBitmap(big)
+                    }
                 }
             }
+        } catch (e: Exception) {
+            Log.e("SallyCam", "openViewer gagal", e)
+            toast("Gagal membuka preview")
         }
     }
 
@@ -1084,39 +1094,44 @@ class MainActivity : AppCompatActivity() {
     /** Viewer mengecil kembali ke thumbnail lalu tertutup. */
     private fun closeViewer() {
         if (binding.viewer.visibility != View.VISIBLE) return
-        binding.viewerVideo.stopPlayback()
-        binding.viewerVideo.visibility = View.GONE
-        val img = binding.viewerImage
-        img.visibility = View.VISIBLE
-        binding.btnThumb.drawable?.let { img.setImageDrawable(it) }
+        try {
+            binding.viewerVideo.stopPlayback()
+            binding.viewerVideo.visibility = View.GONE
+            val img = binding.viewerImage
+            img.visibility = View.VISIBLE
+            binding.btnThumb.drawable?.let { img.setImageDrawable(it) }
 
-        val vw = binding.viewer.width.toFloat()
-        val vh = binding.viewer.height.toFloat()
-        val (cx, cy) = thumbCenterInViewer()
-        val scale = binding.btnThumb.width.toFloat() / vw
-        img.animate()
-            .translationX(cx - vw / 2f).translationY(cy - vh / 2f)
-            .scaleX(scale).scaleY(scale)
-            .setDuration(280)
-            .setInterpolator(DecelerateInterpolator())
-            .start()
-        binding.viewer.animate().alpha(0f).setDuration(280).withEndAction {
+            val vw = binding.root.width.toFloat()
+            val vh = binding.root.height.toFloat()
+            val (cx, cy) = thumbCenterInRoot()
+            val scale = if (binding.btnThumb.width > 0 && vw > 0f) binding.btnThumb.width / vw else 0.2f
+            img.animate()
+                .translationX(cx - vw / 2f).translationY(cy - vh / 2f)
+                .scaleX(scale).scaleY(scale)
+                .setDuration(280)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+            binding.viewer.animate().alpha(0f).setDuration(280).withEndAction {
+                binding.viewer.visibility = View.GONE
+                img.translationX = 0f
+                img.translationY = 0f
+                img.scaleX = 1f
+                img.scaleY = 1f
+            }.start()
+        } catch (e: Exception) {
+            Log.e("SallyCam", "closeViewer gagal", e)
             binding.viewer.visibility = View.GONE
-            img.translationX = 0f
-            img.translationY = 0f
-            img.scaleX = 1f
-            img.scaleY = 1f
-        }.start()
+        }
     }
 
-    /** Pusat thumbnail dalam koordinat viewer. */
-    private fun thumbCenterInViewer(): Pair<Float, Float> {
-        val vLoc = IntArray(2)
-        binding.viewer.getLocationInWindow(vLoc)
+    /** Pusat thumbnail dalam koordinat root (sama dengan koordinat viewer). */
+    private fun thumbCenterInRoot(): Pair<Float, Float> {
+        val rootLoc = IntArray(2)
+        binding.root.getLocationInWindow(rootLoc)
         val tLoc = IntArray(2)
         binding.btnThumb.getLocationInWindow(tLoc)
-        val cx = (tLoc[0] - vLoc[0]) + binding.btnThumb.width / 2f
-        val cy = (tLoc[1] - vLoc[1]) + binding.btnThumb.height / 2f
+        val cx = (tLoc[0] - rootLoc[0]) + binding.btnThumb.width / 2f
+        val cy = (tLoc[1] - rootLoc[1]) + binding.btnThumb.height / 2f
         return cx to cy
     }
 
