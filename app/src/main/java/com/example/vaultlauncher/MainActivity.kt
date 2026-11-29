@@ -1,166 +1,209 @@
 package com.example.vaultlauncher
 
-import android.app.WallpaperManager
 import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
-import android.text.InputType
-import android.widget.EditText
+import android.os.Handler
+import android.os.Looper
+import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.example.blurlib.BlurView
+import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var vault: VaultManager
-    private lateinit var contentLayer: FrameLayout
-    private lateinit var grid: RecyclerView
-    private lateinit var dockBlur: BlurView
-    private lateinit var btnApps: TextView
-    private lateinit var btnVault: TextView
-    private lateinit var adapter: AppAdapter
+    private lateinit var root: LauncherRoot
+    private lateinit var homeLayer: FrameLayout
+    private lateinit var wallpaper: ImageView
+    private lateinit var homeGrid: RecyclerView
+    private lateinit var drawerGrid: RecyclerView
+    private lateinit var drawerBlur: BlurView
+    private lateinit var emptyHint: TextView
+    private lateinit var prefs: LauncherPrefs
+    private lateinit var homeAdapter: AppAdapter
+    private lateinit var drawerAdapter: AppAdapter
 
+    private val io = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
     private var allApps: List<AppEntry> = emptyList()
-    private var showingVault = false
-    private var vaultUnlocked = false
+
+    private val pickImage = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) importWallpaper(uri)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        vault = VaultManager(this)
-        contentLayer = findViewById(R.id.contentLayer)
-        grid = findViewById(R.id.appGrid)
-        dockBlur = findViewById(R.id.dockBlur)
-        btnApps = findViewById(R.id.btnApps)
-        btnVault = findViewById(R.id.btnVault)
+        prefs = LauncherPrefs(this)
+        root = findViewById(R.id.root)
+        homeLayer = findViewById(R.id.homeLayer)
+        wallpaper = findViewById(R.id.wallpaper)
+        homeGrid = findViewById(R.id.homeGrid)
+        drawerGrid = findViewById(R.id.drawerGrid)
+        drawerBlur = findViewById(R.id.drawerBlur)
+        emptyHint = findViewById(R.id.emptyHint)
 
-        dockBlur.blurTarget = contentLayer
-        dockBlur.radius = 10
-        dockBlur.downscale = 4
-        dockBlur.maxFps = 30
-        dockBlur.tintColor = Color.argb(70, 20, 20, 20)
+        root.home = homeLayer
+        root.drawer = findViewById<View>(R.id.drawer)
+        root.drawerList = drawerGrid
 
-        adapter = AppAdapter(packageManager, ::launchApp, ::showAppMenu)
-        grid.layoutManager = GridLayoutManager(this, 4)
-        grid.adapter = adapter
+        // Drawer blur dari beranda. Beranda tidak boleh menjadi child drawer (feedback loop).
+        drawerBlur.blurTarget = homeLayer
+        drawerBlur.radius = 12
+        drawerBlur.downscale = 6
+        drawerBlur.maxFps = 30
+        drawerBlur.tintColor = Color.argb(120, 16, 16, 16)
 
-        btnApps.setOnClickListener { showApps() }
-        btnVault.setOnClickListener { openVault() }
+        homeAdapter = AppAdapter(::launchApp, ::onHomeLongClick)
+        homeGrid.layoutManager = object : GridLayoutManager(this, 4) {
+            override fun canScrollVertically() = false
+        }
+        homeGrid.adapter = homeAdapter
+        homeGrid.itemAnimator = null
+
+        drawerAdapter = AppAdapter(::launchApp, ::onDrawerLongClick)
+        drawerGrid.layoutManager = GridLayoutManager(this, 4)
+        drawerGrid.adapter = drawerAdapter
+        drawerGrid.itemAnimator = null
+        drawerGrid.setHasFixedSize(true)
+        drawerGrid.setItemViewCacheSize(24)
+
+        homeLayer.setOnLongClickListener {
+            showWallpaperMenu()
+            true
+        }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (showingVault) showApps()
+                if (root.isOpen) root.close()
             }
         })
 
         loadWallpaper()
+    }
+
+    override fun onResume() {
+        super.onResume()
         loadApps()
     }
 
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
-        showApps() // tombol Home selalu kembali ke halaman utama
-    }
-
-    override fun onStop() {
-        super.onStop()
-        vaultUnlocked = false // Vault terkunci lagi saat launcher tidak terlihat
-        showApps()
-    }
-
-    private fun loadWallpaper() {
-        val wallpaper = findViewById<ImageView>(R.id.wallpaper)
-        try {
-            wallpaper.setImageDrawable(WallpaperManager.getInstance(this).drawable)
-        } catch (e: SecurityException) {
-            wallpaper.setBackgroundColor(Color.DKGRAY)
-        }
+        root.close() // tombol Home selalu kembali ke beranda
     }
 
     private fun loadApps() {
-        Thread {
-            val apps = AppRepository.loadLaunchableApps(packageManager, packageName)
-            runOnUiThread {
+        io.execute {
+            val apps = AppRepository.load(packageManager, packageName)
+            main.post {
+                if (isDestroyed) return@post
                 allApps = apps
-                refreshList()
+                refresh()
             }
-        }.start()
-    }
-
-    private fun showApps() {
-        showingVault = false
-        refreshList()
-    }
-
-    private fun openVault() {
-        if (vaultUnlocked) {
-            showingVault = true
-            refreshList()
-            return
         }
-        promptPin(create = !vault.hasPin())
     }
 
-    private fun promptPin(create: Boolean) {
-        val input = EditText(this).apply {
-            hint = "PIN (min. 4 digit)"
-            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
-        }
-        AlertDialog.Builder(this)
-            .setTitle(if (create) "Buat PIN Vault" else "Buka Vault")
-            .setView(input)
-            .setPositiveButton("OK") { _, _ ->
-                val pin = input.text.toString()
-                when {
-                    pin.length < 4 -> toast("PIN minimal 4 digit")
-                    create -> {
-                        vault.setPin(pin)
-                        unlockVault()
-                    }
-                    vault.verifyPin(pin) -> unlockVault()
-                    else -> toast("PIN salah")
+    private fun refresh() {
+        val byPkg = allApps.associateBy { it.packageName }
+        val home = prefs.pinned().mapNotNull { byPkg[it] }
+        homeAdapter.submit(home)
+        drawerAdapter.submit(allApps)
+        emptyHint.visibility = if (home.isEmpty()) View.VISIBLE else View.GONE
+    }
+
+    private fun loadWallpaper() {
+        val useCustom = prefs.useCustomWallpaper
+        val metrics = resources.displayMetrics
+        val side = maxOf(metrics.widthPixels, metrics.heightPixels)
+        val appContext = applicationContext
+        io.execute {
+            val bmp = if (useCustom && WallpaperStore.hasCustom(appContext)) {
+                WallpaperStore.decodeCustom(appContext, side)
+            } else {
+                WallpaperStore.decodeSystem(appContext, side)
+            }
+            main.post {
+                if (isDestroyed) return@post
+                if (bmp != null) {
+                    wallpaper.setImageBitmap(bmp)
+                } else {
+                    wallpaper.setImageDrawable(null)
+                    wallpaper.setBackgroundColor(Color.DKGRAY)
                 }
             }
-            .setNegativeButton("Batal", null)
+        }
+    }
+
+    private fun importWallpaper(uri: Uri) {
+        val appContext = applicationContext
+        io.execute {
+            val ok = WallpaperStore.importFrom(appContext, uri)
+            main.post {
+                if (isDestroyed) return@post
+                if (ok) {
+                    prefs.useCustomWallpaper = true
+                    loadWallpaper()
+                } else {
+                    toast("Gagal membaca gambar")
+                }
+            }
+        }
+    }
+
+    private fun showWallpaperMenu() {
+        AlertDialog.Builder(this)
+            .setTitle("Wallpaper")
+            .setItems(arrayOf("Pilih gambar dari galeri", "Pakai wallpaper sistem")) { _, which ->
+                if (which == 0) {
+                    pickImage.launch(arrayOf("image/*"))
+                } else {
+                    prefs.useCustomWallpaper = false
+                    loadWallpaper()
+                }
+            }
             .show()
     }
 
-    private fun unlockVault() {
-        vaultUnlocked = true
-        showingVault = true
-        refreshList()
+    private fun onDrawerLongClick(app: AppEntry) {
+        val inHome = prefs.pinned().contains(app.packageName)
+        AlertDialog.Builder(this)
+            .setTitle(app.label)
+            .setItems(arrayOf(if (inHome) "Hapus dari beranda" else "Tambah ke beranda")) { _, _ ->
+                prefs.togglePin(app.packageName)
+                refresh()
+            }
+            .show()
     }
 
-    private fun refreshList() {
-        val hidden = vault.hiddenPackages()
-        adapter.submit(allApps.filter { (it.packageName in hidden) == showingVault })
-        btnApps.alpha = if (showingVault) 0.5f else 1f
-        btnVault.alpha = if (showingVault) 1f else 0.5f
+    private fun onHomeLongClick(app: AppEntry) {
+        AlertDialog.Builder(this)
+            .setTitle(app.label)
+            .setItems(arrayOf("Hapus dari beranda")) { _, _ ->
+                prefs.togglePin(app.packageName)
+                refresh()
+            }
+            .show()
     }
 
     private fun launchApp(app: AppEntry) {
-        packageManager.getLaunchIntentForPackage(app.packageName)?.let { startActivity(it) }
-            ?: toast("Aplikasi tidak bisa dibuka")
-    }
-
-    private fun showAppMenu(app: AppEntry) {
-        val inVault = vault.hiddenPackages().contains(app.packageName)
-        val action = if (inVault) "Keluarkan dari Vault" else "Pindahkan ke Vault"
-        AlertDialog.Builder(this)
-            .setTitle(app.label)
-            .setItems(arrayOf(action)) { _, _ ->
-                if (inVault) vault.remove(app.packageName) else vault.add(app.packageName)
-                refreshList()
-            }
-            .show()
+        val intent = packageManager.getLaunchIntentForPackage(app.packageName)
+        if (intent == null) {
+            toast("Aplikasi tidak bisa dibuka")
+            return
+        }
+        root.close()
+        startActivity(intent)
     }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()

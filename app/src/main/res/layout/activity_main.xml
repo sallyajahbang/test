@@ -1,11 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<com.example.vaultlauncher.LauncherRoot xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root"
     android:layout_width="match_parent"
     android:layout_height="match_parent">
 
-    <!-- Layer yang di-blur: wallpaper + grid aplikasi -->
+    <!-- Beranda: wallpaper + app yang di-pin. Ini yang di-blur saat drawer dibuka. -->
     <FrameLayout
-        android:id="@+id/contentLayer"
+        android:id="@+id/homeLayer"
         android:layout_width="match_parent"
         android:layout_height="match_parent">
 
@@ -13,47 +14,47 @@
             android:id="@+id/wallpaper"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
+            android:background="@android:color/black"
             android:scaleType="centerCrop" />
 
+        <TextView
+            android:id="@+id/emptyHint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:gravity="center"
+            android:padding="32dp"
+            android:text="Swipe ke atas untuk membuka semua aplikasi.\nTekan lama app di sana untuk menambah ke beranda.\nTekan lama area kosong untuk ganti wallpaper."
+            android:textColor="@android:color/white"
+            android:textSize="14sp" />
+
         <androidx.recyclerview.widget.RecyclerView
-            android:id="@+id/appGrid"
+            android:id="@+id/homeGrid"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:clipToPadding="false"
             android:paddingTop="48dp"
-            android:paddingBottom="120dp" />
+            android:paddingBottom="48dp" />
     </FrameLayout>
 
-    <!-- Dock blur (sibling dari contentLayer, bukan child) -->
-    <com.example.blurlib.BlurView
-        android:id="@+id/dockBlur"
+    <!-- Drawer semua aplikasi. Posisinya digeser oleh LauncherRoot. -->
+    <FrameLayout
+        android:id="@+id/drawer"
         android:layout_width="match_parent"
-        android:layout_height="96dp"
-        android:layout_gravity="bottom" />
+        android:layout_height="match_parent">
 
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="96dp"
-        android:layout_gravity="bottom"
-        android:gravity="center"
-        android:orientation="horizontal">
+        <com.example.blurlib.BlurView
+            android:id="@+id/drawerBlur"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
 
-        <TextView
-            android:id="@+id/btnApps"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:padding="24dp"
-            android:text="Apps"
-            android:textColor="@android:color/white"
-            android:textSize="16sp" />
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/drawerGrid"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:clipToPadding="false"
+            android:paddingTop="48dp"
+            android:paddingBottom="24dp" />
+    </FrameLayout>
 
-        <TextView
-            android:id="@+id/btnVault"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:padding="24dp"
-            android:text="Vault"
-            android:textColor="@android:color/white"
-            android:textSize="16sp" />
-    </LinearLayout>
-</FrameLayout>
+</com.example.vaultlauncher.LauncherRoot>
