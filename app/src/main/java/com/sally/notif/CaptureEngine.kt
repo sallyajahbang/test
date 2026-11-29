@@ -3,54 +3,51 @@ package com.sally.notif
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
 import android.media.projection.MediaProjection
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
-import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.max
 
 /**
- * Capture layar realtime (Android 10+) untuk blur di belakang popup dan panel.
- *
- * - Layar ditangkap lewat MediaProjection, diperkecil SCALE kali oleh sistem (hemat CPU).
- * - Setiap frame di-blur di C++ pada worker thread, lalu hasilnya dikirim ke main thread.
- * - Capture hanya memproses frame saat ada view yang butuh (retain/release), supaya hemat baterai.
+ * Pipeline blur realtime Sally, sama dengan BlurView di VaultLauncher:
+ *  1. MediaProjection mengirim layar yang sudah diperkecil SCALE kali ke ImageReader.
+ *  2. Worker thread menjalankan box blur di C++ (NativeBlur.blurFrame).
+ *  3. Android 13+ dan liquid aktif: AGSL menggambar efek di GPU (GlassView).
+ *     Android 10-12 dan liquid aktif: liquidInPlace di C++ dijalankan per area kaca.
+ * Frame hanya diproses kalau ada GlassView yang terpasang, jadi hemat baterai.
  */
 object CaptureEngine {
 
-    private const val SCALE = 6
-    private const val RADIUS = 5
+    const val SCALE = 6
+    private const val RADIUS = 6
     private const val PASSES = 3
     private const val MIN_INTERVAL_MS = 66L // sekitar 15 fps
+    private const val LIGHT_X = -0.5f
+    private const val LIGHT_Y = -0.866f
+    private val cpuLiquid = Build.VERSION.SDK_INT < 33
 
     private val main = Handler(Looper.getMainLooper())
-    private val listeners = CopyOnWriteArrayList<() -> Unit>()
-    private val free = ConcurrentLinkedQueue<Bitmap>()
-
+    private val targets = CopyOnWriteArrayList<GlassView>()
     private var projection: MediaProjection? = null
     private var display: VirtualDisplay? = null
     private var reader: ImageReader? = null
     private var thread: HandlerThread? = null
-
-    @Volatile
-    var latest: Bitmap? = null
-        private set
-
-    @Volatile
-    private var users = 0
+    @Volatile private var running = false
     private var lastFrame = 0L
 
     val isRunning: Boolean
-        get() = projection != null
+        get() = running
 
-    /** Dipanggil main thread. */
+    /** Dipanggil dari main thread. */
     fun start(context: Context, mp: MediaProjection) {
         stop()
         val dm = context.resources.displayMetrics
@@ -62,7 +59,7 @@ object CaptureEngine {
         val worker = Handler(ht.looper)
 
         val ir = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
-        ir.setOnImageAvailableListener({ onImage(it, worker) }, worker)
+        ir.setOnImageAvailableListener({ onImage(it) }, worker)
         reader = ir
 
         mp.registerCallback(object : MediaProjection.Callback() {
@@ -82,13 +79,14 @@ object CaptureEngine {
             null,
             worker
         )
-        listeners.forEach { it() }
+        running = true
     }
 
-    /** Dipanggil main thread. Aman dipanggil berkali-kali. */
+    /** Dipanggil dari main thread. Aman dipanggil berkali-kali. */
     fun stop() {
         val mp = projection ?: return
         projection = null
+        running = false
         try { display?.release() } catch (e: Exception) { }
         display = null
         try { reader?.close() } catch (e: Exception) { }
@@ -96,65 +94,78 @@ object CaptureEngine {
         thread?.quitSafely()
         thread = null
         try { mp.stop() } catch (e: Exception) { }
-        latest = null
-        free.clear()
-        listeners.forEach { it() }
+        targets.forEach { it.onFrame(null, Rect(), null) }
     }
 
-    fun retain() {
-        users++
+    fun register(v: GlassView) {
+        if (!targets.contains(v)) targets.add(v)
     }
 
-    fun release() {
-        if (users > 0) users--
+    fun unregister(v: GlassView) {
+        targets.remove(v)
     }
 
-    fun addListener(l: () -> Unit) {
-        listeners.add(l)
-    }
-
-    fun removeListener(l: () -> Unit) {
-        listeners.remove(l)
-    }
-
-    private fun onImage(ir: ImageReader, worker: Handler) {
+    private fun onImage(ir: ImageReader) {
         val img = try { ir.acquireLatestImage() } catch (e: Exception) { null } ?: return
         try {
             val now = SystemClock.uptimeMillis()
-            if (users <= 0 || now - lastFrame < MIN_INTERVAL_MS) return
+            if (!running || targets.isEmpty() || now - lastFrame < MIN_INTERVAL_MS) return
             lastFrame = now
 
             val plane = img.planes[0]
             if (plane.pixelStride != 4) return
             val w = img.width
             val h = img.height
-            val dst = obtain(w, h)
-            NativeBlur.blurFrame(plane.buffer, w, h, plane.rowStride, dst, RADIUS, PASSES)
-            main.post { publish(dst) }
+
+            val full = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            NativeBlur.blurFrame(plane.buffer, w, h, plane.rowStride, full, RADIUS, PASSES)
+
+            val jobs = ArrayList<Job>(targets.size)
+            for (v in targets) {
+                val r = v.screenRect
+                val src = Rect(
+                    r.left / SCALE,
+                    r.top / SCALE,
+                    (r.right + SCALE - 1) / SCALE,
+                    (r.bottom + SCALE - 1) / SCALE
+                )
+                if (!src.intersect(0, 0, w, h)) continue
+                val cpu = if (cpuLiquid && v.liquid) cropLiquid(full, src, v) else null
+                jobs.add(Job(v, src, cpu))
+            }
+            if (jobs.isEmpty()) return
+            main.post { publish(jobs, full) }
         } catch (e: Exception) {
-            // Frame ini dilewati; frame berikutnya akan dicoba lagi.
+            // Frame ini dilewati; frame berikutnya dicoba lagi.
         } finally {
             img.close()
         }
     }
 
-    private fun obtain(w: Int, h: Int): Bitmap {
-        while (true) {
-            val b = free.poll() ?: break
-            if (!b.isRecycled && b.width == w && b.height == h) return b
-            b.recycle()
+    private fun cropLiquid(full: Bitmap, src: Rect, v: GlassView): Bitmap? = try {
+        Bitmap.createBitmap(full, src.left, src.top, src.width(), src.height()).also {
+            NativeBlur.liquidInPlace(
+                it,
+                v.cornerRadius / SCALE,
+                v.edgeWidth / SCALE,
+                v.refraction / SCALE,
+                LIGHT_X,
+                LIGHT_Y
+            )
         }
-        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    } catch (e: Exception) {
+        null
     }
 
-    private fun publish(b: Bitmap) {
-        if (projection == null) {
-            b.recycle()
-            return
+    private fun publish(jobs: List<Job>, full: Bitmap) {
+        for (j in jobs) {
+            if (!running || !targets.contains(j.view)) {
+                j.cpu?.recycle()
+                continue
+            }
+            j.view.onFrame(full, j.src, j.cpu)
         }
-        val old = latest
-        latest = b
-        if (old != null && old !== b) free.add(old)
-        listeners.forEach { it() }
     }
+
+    private class Job(val view: GlassView, val src: Rect, val cpu: Bitmap?)
 }

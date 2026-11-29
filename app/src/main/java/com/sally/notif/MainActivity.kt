@@ -3,13 +3,13 @@ package com.sally.notif
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
-import android.graphics.Color
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.widget.Button
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -17,8 +17,9 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.NotificationManagerCompat
+import com.google.android.material.button.MaterialButton
 
-/** Setup Sally: izin yang dibutuhkan, aktivasi blur realtime, dan tes popup. */
+/** Setup Sally dengan gaya Material 3. */
 class MainActivity : ComponentActivity() {
 
     private lateinit var status: TextView
@@ -47,85 +48,103 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refreshStatus()
-        Overlays.showTrigger()
     }
 
     private fun buildUi(): ScrollView {
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(d(20), d(40), d(20), d(20))
+            setPadding(dp(16), dp(48), dp(16), dp(24))
         }
+
         col.addView(TextView(this).apply {
             text = "Sally"
-            textSize = 26f
-            setTextColor(Color.BLACK)
+            md3(MdType.HEADLINE_SMALL, Md3.ON_SURFACE)
         })
+
         status = TextView(this).apply {
-            textSize = 14f
-            setTextColor(Color.DKGRAY)
-            setPadding(0, d(12), 0, 0)
+            md3(MdType.BODY_MEDIUM, Md3.ON_SURFACE_VARIANT, maxLines = 4)
+            setPadding(0, dp(8), 0, dp(8))
         }
         col.addView(status)
 
-        button(col, "1. Izinkan akses notifikasi") {
+        section(col, "Pengaturan")
+        button(col, "Akses notifikasi", tonal = true) {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         }
-        button(col, "2. Izinkan tampil di atas aplikasi") {
+        button(col, "Tampil di atas aplikasi", tonal = true) {
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
         }
-        button(col, "3. Izinkan notifikasi (Android 13+)") {
+        button(col, "Izin notifikasi", tonal = true) {
             if (Build.VERSION.SDK_INT >= 33) askNotifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
-        button(col, "4. Matikan optimasi baterai") {
+        button(col, "Matikan optimasi baterai", tonal = true) {
             startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
         }
-        button(col, "5. Aktifkan blur realtime (izinkan layar)") {
+
+        section(col, "Blur realtime")
+        button(col, "Aktifkan blur (izinkan rekam layar)") {
             val mpm = getSystemService(MediaProjectionManager::class.java)
             captureConsent.launch(mpm.createScreenCaptureIntent())
         }
-        button(col, "6. Mulai layanan sekarang") {
+        button(col, "Mulai layanan", tonal = true) {
             KeepAliveService.start(this)
-            Overlays.showTrigger()
         }
-        button(col, "Tes popup") {
+
+        section(col, "Coba")
+        button(col, "Tampilkan popup contoh", tonal = true) {
             if (!Overlays.canDraw()) {
                 toast("Izinkan tampil di atas aplikasi dulu")
                 return@button
             }
-            val now = System.currentTimeMillis()
-            val demo = NotifEntry(
-                key = "demo-$now",
-                pkg = packageName,
-                appLabel = "Sally",
-                icon = null,
-                title = "Tes popup",
-                bigTitle = "",
-                text = "Blur realtime di belakang popup ini",
-                bigText = "Ini contoh isi notifikasi yang lebih panjang, untuk memastikan semua teks tampil.",
-                subText = "Sub text",
-                infoText = "Info",
-                summaryText = "",
-                lines = listOf("Baris pertama", "Baris kedua"),
-                picture = null,
-                actions = listOf(ActionItem("Balas", null), ActionItem("Arsipkan", null)),
-                time = now,
-                contentIntent = null
-            )
-            NotifStore.add(demo)
-            Overlays.showPopup(demo)
+            Overlays.showPopup(demoEntry())
         }
 
-        return ScrollView(this).apply { addView(col) }
+        return ScrollView(this).apply {
+            setBackgroundColor(Md3.BACKGROUND)
+            addView(col)
+        }
     }
 
-    private fun button(col: LinearLayout, label: String, onClick: () -> Unit) {
+    private fun section(col: LinearLayout, label: String) {
         col.addView(
-            Button(this).apply {
+            TextView(this).apply {
                 text = label
-                setOnClickListener { onClick() }
-            },
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                .apply { topMargin = d(12) }
+                md3(MdType.LABEL_LARGE, Md3.PRIMARY)
+                setPadding(0, dp(24), 0, 0)
+            }
+        )
+    }
+
+    private fun button(col: LinearLayout, label: String, tonal: Boolean = false, onClick: () -> Unit) {
+        val btn = if (tonal) {
+            MaterialButton(this, null, com.google.android.material.R.attr.materialButtonTonalStyle)
+        } else {
+            MaterialButton(this)
+        }
+        btn.text = label
+        btn.setOnClickListener { onClick() }
+        col.addView(btn, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+    }
+
+    private fun demoEntry(): NotifEntry {
+        val now = System.currentTimeMillis()
+        return NotifEntry(
+            key = "demo-$now",
+            pkg = packageName,
+            appLabel = "Sally",
+            icon = packageManager.getApplicationIcon(packageName),
+            title = "Contoh notifikasi",
+            bigTitle = "",
+            text = "Blur realtime di belakang popup ini",
+            bigText = "Ini contoh isi notifikasi yang lebih panjang, untuk memastikan semua teks tampil dengan rapi.",
+            subText = "Sub text",
+            infoText = "Info",
+            summaryText = "",
+            lines = listOf("Baris pertama", "Baris kedua"),
+            picture = null,
+            actions = listOf(ActionItem("Balas", null), ActionItem("Arsipkan", null)),
+            time = now,
+            contentIntent = null
         )
     }
 
@@ -140,6 +159,4 @@ class MainActivity : ComponentActivity() {
     private fun yn(v: Boolean) = if (v) "aktif" else "belum"
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-
-    private fun d(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 }

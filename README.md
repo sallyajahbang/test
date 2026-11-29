@@ -1,15 +1,19 @@
 # Sally
 
-Notification center dan popup notifikasi dengan blur realtime untuk Android 10 ke atas.
+Popup notifikasi dengan blur realtime dan gaya Material 3, untuk Android 10 ke atas.
 Package: `com.sally.notif`.
 
 ## Fitur
 
-- Menampilkan **ikon aplikasi** dan **semua isi notifikasi**: judul, teks, big text, sub text, info, summary, baris (inbox), gambar, dan tombol aksi (Balas, Arsipkan, dll.).
-- **Popup** di atas app lain saat notifikasi masuk, dengan blur realtime di belakangnya. Tap untuk membuka app asal.
-- **Panel** notifikasi: swipe ke bawah dari bawah status bar. Tap di luar kartu untuk menutup.
-- Blur dihitung di **C++** (`app/src/main/cpp`): capture layar diperkecil, box blur sliding window, dan worker thread terpisah.
-- Jalan sebagai **foreground service**, `START_STICKY`, dan auto start setelah boot.
+- **Popup Material 3** saat notifikasi masuk: ikon app, nama app, jam, judul, teks, big text, baris inbox, sub text, info, summary, gambar, dan tombol aksi. Tap popup untuk membuka app asal, tombol X untuk menutup. Hilang sendiri setelah 8 detik.
+- **Blur realtime** dengan pipeline yang sama seperti VaultLauncher:
+  - Layar direkam lewat MediaProjection dan diperkecil 6x.
+  - Box blur 3 pass di C++ (`app/src/main/cpp/blur.cpp`) pada worker thread.
+  - Android 13+: liquid glass lewat AGSL (`LiquidShader.kt`).
+  - Android 10-12: liquid glass lewat C++ (`liquid.cpp`).
+- Capture hanya jalan saat popup tampil, jadi hemat baterai.
+- Jalan sebagai foreground service (`START_STICKY`) dan auto start setelah boot.
+- Panel notifikasi (notification center) sudah dihapus. Notifikasi hanya tampil sebagai popup.
 
 ## Setup pertama kali
 
@@ -17,16 +21,15 @@ Package: `com.sally.notif`.
 2. Izinkan **tampil di atas aplikasi**.
 3. Izinkan **notifikasi** (Android 13+).
 4. Matikan **optimasi baterai**.
-5. Aktifkan **blur realtime** dan izinkan merekam layar. Ini wajib untuk blur di belakang popup dan panel di app lain.
-6. Di HP Xiaomi, Oppo, Vivo, dan merek lain: izinkan **autostart** dan kunci app di recent.
+5. Aktifkan **blur** dan izinkan rekam layar.
+6. Di HP Xiaomi, Oppo, Vivo, dan merek lain: izinkan **autostart**.
 
-## Batasan yang perlu diketahui
+## Batasan
 
-- **Blur realtime butuh izin rekam layar.** Di Android 10 tidak ada cara lain untuk membaca piksel app lain. Sistem menampilkan izin ini setiap kali diminta, dan tanda rekam layar muncul di status bar selama aktif.
-- **Izin rekam layar hilang kalau proses mati** atau HP di-restart. Setelah itu user perlu mengaktifkan blur lagi di layar setup. Ini aturan Android dan tidak bisa dilewati.
-- **Popup ikut tertangkap di blur.** Karena layar yang direkam juga memuat popup, blur di popup sedikit memantulkan popup sebelumnya. Efeknya kecil dan hilang dalam beberapa frame.
-- Notifikasi disimpan di memori. Kalau proses mati, daftar kosong sampai ada notifikasi baru.
-- Notifikasi yang bersifat ongoing (musik, navigasi) masuk ke panel, tapi tidak memunculkan popup.
+- Blur butuh izin rekam layar. Izin ini hilang kalau proses mati atau HP restart, jadi perlu diaktifkan lagi.
+- Popup ikut terekam di blur, efeknya kecil dan hilang dalam beberapa frame.
+- Font yang dipakai Roboto bawaan sistem (`sans-serif`). Google Sans tidak dibundel.
+- Ikon yang dipakai hanya ikon close. Ikon Material Symbols lain bisa ditambah sebagai vector drawable.
 
 ## Build
 

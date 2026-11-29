@@ -6,12 +6,11 @@ import android.graphics.Bitmap
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 
-/** Menerima semua notifikasi dan mengambil seluruh isinya. */
+/** Menerima notifikasi, mengambil seluruh isinya, dan menampilkan popup. */
 class NotifListener : NotificationListenerService() {
 
     override fun onListenerConnected() {
         Overlays.init(this)
-        Overlays.showTrigger()
         KeepAliveService.start(this)
     }
 
@@ -21,14 +20,11 @@ class NotifListener : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         if (sbn.packageName == packageName) return
+        // Notifikasi yang berjalan terus (musik, navigasi) tidak memunculkan popup.
+        if (sbn.isOngoing) return
         val entry = extract(sbn) ?: return
-        NotifStore.add(entry)
-        // Notifikasi yang sedang berjalan (musik, navigasi) masuk daftar, tapi tidak memunculkan popup.
-        if (!sbn.isOngoing) Overlays.showPopup(entry)
-    }
-
-    override fun onNotificationRemoved(sbn: StatusBarNotification) {
-        NotifStore.remove(sbn.key)
+        Overlays.init(this)
+        Overlays.showPopup(entry)
     }
 
     private fun extract(sbn: StatusBarNotification): NotifEntry? {

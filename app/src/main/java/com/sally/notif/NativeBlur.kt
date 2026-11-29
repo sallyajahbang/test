@@ -10,10 +10,7 @@ object NativeBlur {
         System.loadLibrary("sallyblur")
     }
 
-    /**
-     * Blur satu frame layar RGBA dan tulis hasilnya ke [dst].
-     * [src] harus direct ByteBuffer, [srcStride] dalam byte, [dst] ARGB_8888 dengan ukuran w x h.
-     */
+    /** Blur satu frame layar RGBA. [src] direct ByteBuffer, [dst] ARGB_8888 berukuran w x h. */
     @JvmStatic
     external fun blurFrame(
         src: ByteBuffer,
@@ -23,5 +20,16 @@ object NativeBlur {
         dst: Bitmap,
         radius: Int,
         passes: Int
+    )
+
+    /** Liquid glass di CPU, dipakai di Android 10-12. */
+    @JvmStatic
+    external fun liquidInPlace(
+        bitmap: Bitmap,
+        radius: Float,
+        edge: Float,
+        refraction: Float,
+        lightX: Float,
+        lightY: Float
     )
 }
