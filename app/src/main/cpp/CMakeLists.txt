@@ -1,14 +1,12 @@
-cmake_minimum_required(VERSION 3.22.1)
-project(sallyblur LANGUAGES CXX)
+cmake_minimum_required(VERSION 3.22)
+project(tgbridge CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-add_library(sallyblur SHARED
-    sally_jni.cpp
-    blur.cpp
-    liquid.cpp
-)
+# Build TDLib dari submodule. Cek nama target di td/CMakeLists.txt
+# jika versi submodule kamu berbeda.
+add_subdirectory(td EXCLUDE_FROM_ALL)
 
-target_compile_options(sallyblur PRIVATE -O3)
-target_link_libraries(sallyblur android jnigraphics log)
+add_library(tgbridge SHARED td_bridge.cpp)
+target_link_libraries(tgbridge PRIVATE Td::TdJson log)
