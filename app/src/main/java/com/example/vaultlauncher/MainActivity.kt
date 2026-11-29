@@ -58,12 +58,17 @@ class MainActivity : AppCompatActivity() {
         root.drawer = findViewById<View>(R.id.drawer)
         root.drawerList = drawerGrid
 
-        // Drawer blur dari beranda. Beranda tidak boleh menjadi child drawer (feedback loop).
+        // Kartu drawer: liquid glass dengan blur dari beranda.
+        // Beranda tidak boleh menjadi child drawer (feedback loop).
         drawerBlur.blurTarget = homeLayer
-        drawerBlur.radius = 12
-        drawerBlur.downscale = 6
+        drawerBlur.radius = 14
+        drawerBlur.downscale = 5
         drawerBlur.maxFps = 30
-        drawerBlur.tintColor = Color.argb(120, 16, 16, 16)
+        drawerBlur.liquid = true
+        drawerBlur.cornerRadius = dp(28f)
+        drawerBlur.edgeWidth = dp(32f)
+        drawerBlur.refraction = dp(10f)
+        drawerBlur.tintColor = Color.argb(40, 255, 255, 255)
 
         homeAdapter = AppAdapter(::launchApp, ::onHomeLongClick)
         homeGrid.layoutManager = object : GridLayoutManager(this, 4) {
@@ -89,19 +94,21 @@ class MainActivity : AppCompatActivity() {
                 if (root.isOpen) root.close()
             }
         })
-
-        loadWallpaper()
     }
 
     override fun onResume() {
         super.onResume()
+        // Dibaca ulang tiap kembali ke launcher, supaya wallpaper sistem yang baru ikut berubah.
         loadApps()
+        loadWallpaper()
     }
 
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
         root.close() // tombol Home selalu kembali ke beranda
     }
+
+    private fun dp(value: Float): Float = value * resources.displayMetrics.density
 
     private fun loadApps() {
         io.execute {
@@ -164,12 +171,12 @@ class MainActivity : AppCompatActivity() {
     private fun showWallpaperMenu() {
         AlertDialog.Builder(this)
             .setTitle("Wallpaper")
-            .setItems(arrayOf("Pilih gambar dari galeri", "Pakai wallpaper sistem")) { _, which ->
+            .setItems(arrayOf("Pakai wallpaper sistem", "Pilih gambar dari galeri")) { _, which ->
                 if (which == 0) {
-                    pickImage.launch(arrayOf("image/*"))
-                } else {
                     prefs.useCustomWallpaper = false
                     loadWallpaper()
+                } else {
+                    pickImage.launch(arrayOf("image/*"))
                 }
             }
             .show()

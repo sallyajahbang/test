@@ -4,7 +4,7 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent">
 
-    <!-- Beranda: wallpaper + app yang di-pin. Ini yang di-blur saat drawer dibuka. -->
+    <!-- Beranda: wallpaper + app yang di-pin. Ini yang di-blur di belakang drawer. -->
     <FrameLayout
         android:id="@+id/homeLayer"
         android:layout_width="match_parent"
@@ -37,24 +37,34 @@
             android:paddingBottom="48dp" />
     </FrameLayout>
 
-    <!-- Drawer semua aplikasi. Posisinya digeser oleh LauncherRoot. -->
+    <!-- Drawer semua aplikasi: kartu kaca liquid glass. Posisinya digeser oleh LauncherRoot. -->
     <FrameLayout
         android:id="@+id/drawer"
         android:layout_width="match_parent"
         android:layout_height="match_parent">
 
-        <com.example.blurlib.BlurView
-            android:id="@+id/drawerBlur"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent" />
-
-        <androidx.recyclerview.widget.RecyclerView
-            android:id="@+id/drawerGrid"
+        <FrameLayout
+            android:id="@+id/drawerCard"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:clipToPadding="false"
-            android:paddingTop="48dp"
-            android:paddingBottom="24dp" />
+            android:layout_marginStart="12dp"
+            android:layout_marginEnd="12dp"
+            android:layout_marginTop="56dp"
+            android:layout_marginBottom="12dp">
+
+            <com.example.blurlib.BlurView
+                android:id="@+id/drawerBlur"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/drawerGrid"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clipToPadding="false"
+                android:paddingTop="16dp"
+                android:paddingBottom="16dp" />
+        </FrameLayout>
     </FrameLayout>
 
 </com.example.vaultlauncher.LauncherRoot>

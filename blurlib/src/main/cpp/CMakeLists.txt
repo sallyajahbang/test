@@ -7,6 +7,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_library(blurnative SHARED
     blur.cpp
     blur_jni.cpp
+    liquid.cpp
+    liquid_jni.cpp
 )
 
 target_compile_options(blurnative PRIVATE -O3)
