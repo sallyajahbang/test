@@ -32,6 +32,29 @@
             android:tint="#FFFFFF" />
 
         <ImageButton
+            android:id="@+id/btnAspect"
+            android:layout_width="52dp"
+            android:layout_height="52dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Rasio"
+            android:padding="12dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_aspect"
+            android:tint="#FFFFFF" />
+
+        <ImageButton
+            android:id="@+id/btnBokeh"
+            android:layout_width="52dp"
+            android:layout_height="52dp"
+            android:alpha="0.5"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Bokeh"
+            android:padding="12dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_bokeh"
+            android:tint="#FFFFFF" />
+
+        <ImageButton
             android:id="@+id/btnFilter"
             android:layout_width="52dp"
             android:layout_height="52dp"
@@ -44,57 +67,117 @@
     </LinearLayout>
 
     <TextView
-        android:id="@+id/zoomLabel"
+        android:id="@+id/recordTimer"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_gravity="bottom|center_horizontal"
-        android:layout_marginBottom="150dp"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="84dp"
         android:shadowColor="#99000000"
         android:shadowDx="0"
         android:shadowDy="1"
         android:shadowRadius="6"
-        android:text="1.0x"
-        android:textColor="#FFFFFF"
-        android:textSize="14sp"
-        android:textStyle="bold" />
+        android:text="● 00:00"
+        android:textColor="#FF453A"
+        android:textSize="15sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
 
-    <!-- Toolbar bawah: tanpa background solid, blur dirender di GL -->
+    <ImageView
+        android:id="@+id/focusRing"
+        android:layout_width="72dp"
+        android:layout_height="72dp"
+        android:src="@drawable/ic_focus"
+        android:visibility="gone" />
+
+    <!-- Stack bawah: mode, daftar zoom, lalu toolbar shutter -->
     <LinearLayout
-        android:id="@+id/bottomBar"
+        android:id="@+id/bottomStack"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom|center_horizontal"
-        android:layout_marginBottom="32dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingHorizontal="16dp"
-        android:paddingVertical="12dp">
+        android:layout_marginBottom="28dp"
+        android:gravity="center_horizontal"
+        android:orientation="vertical">
 
-        <ImageButton
-            android:id="@+id/btnSwitch"
-            android:layout_width="52dp"
-            android:layout_height="52dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Ganti kamera"
-            android:padding="12dp"
-            android:scaleType="fitCenter"
-            android:src="@drawable/ic_switch_camera"
-            android:tint="#FFFFFF" />
+        <LinearLayout
+            android:id="@+id/modeRow"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:paddingHorizontal="6dp"
+            android:paddingVertical="4dp">
 
-        <ImageButton
-            android:id="@+id/btnShutter"
-            android:layout_width="80dp"
-            android:layout_height="80dp"
-            android:layout_marginHorizontal="16dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Ambil foto"
-            android:padding="4dp"
-            android:scaleType="fitCenter"
-            android:src="@drawable/ic_shutter"
-            android:tint="#FFFFFF" />
+            <TextView
+                android:id="@+id/modePhoto"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingHorizontal="14dp"
+                android:paddingVertical="8dp"
+                android:text="FOTO"
+                android:textColor="#FFD60A"
+                android:textSize="13sp"
+                android:textStyle="bold" />
 
-        <Space
-            android:layout_width="52dp"
-            android:layout_height="52dp" />
+            <TextView
+                android:id="@+id/modeVideo"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingHorizontal="14dp"
+                android:paddingVertical="8dp"
+                android:text="VIDEO"
+                android:textColor="#B3FFFFFF"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- Chip zoom diisi dari kode sesuai batas zoom kamera -->
+        <LinearLayout
+            android:id="@+id/zoomList"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:paddingHorizontal="6dp"
+            android:paddingVertical="4dp" />
+
+        <LinearLayout
+            android:id="@+id/bottomBar"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="16dp"
+            android:paddingVertical="12dp">
+
+            <ImageButton
+                android:id="@+id/btnSwitch"
+                android:layout_width="52dp"
+                android:layout_height="52dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Ganti kamera"
+                android:padding="12dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_switch_camera"
+                android:tint="#FFFFFF" />
+
+            <!-- Tanpa tint: warna ikon (ring putih, merah saat rekam) dari drawable -->
+            <ImageButton
+                android:id="@+id/btnShutter"
+                android:layout_width="80dp"
+                android:layout_height="80dp"
+                android:layout_marginHorizontal="16dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Ambil foto atau rekam"
+                android:padding="0dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_shutter" />
+
+            <Space
+                android:layout_width="52dp"
+                android:layout_height="52dp" />
+        </LinearLayout>
     </LinearLayout>
 </FrameLayout>

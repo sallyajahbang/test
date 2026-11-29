@@ -1,6 +1,11 @@
 package com.sally.customcam
 
 import android.graphics.SurfaceTexture
+import android.opengl.EGL14
+import android.opengl.EGLDisplay
+import android.opengl.EGLContext
+import android.opengl.EGLExt
+import android.opengl.EGLSurface
 import android.opengl.GLES11Ext
 import android.opengl.GLES20.*
 import android.opengl.GLSurfaceView
@@ -15,10 +20,12 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Renderer preview kamera:
- *  - Frame kamera (OES texture) difilter realtime di GLSL.
- *  - Ditampilkan letterbox sesuai aspect hasil rotasi (sensor + rotasi layar).
- *  - Toolbar diberi blur realtime lewat [RealtimeBlur].
+ * Renderer preview & perekaman:
+ *  - Frame kamera (OES) difilter realtime di GLSL.
+ *  - Efek bokeh realtime (blur radial dari titik fokus), bisa dimatikan.
+ *  - Preview di-letterbox sesuai rasio dan digeser sedikit ke atas.
+ *  - Saat merekam, hasil yang sama juga dikirim ke Surface encoder (MediaRecorder)
+ *    lewat EGL window surface kedua pada konteks GL yang sama.
  *
  * Catatan rotasi: SurfaceTexture.getTransformMatrix() sudah memuat rotasi sensor,
  * jadi shader hanya menambahkan koreksi rotasi layar (displayDegrees).
@@ -31,27 +38,47 @@ class CameraRenderer(
     /** 0 None, 1 Grayscale, 2 Warm, 3 Contrast */
     @Volatile var filterMode: Int = 0
     @Volatile var regions: List<BlurRegion> = emptyList()
-
-    /** Rotasi layar saat ini: 0, 90, 180, atau 270 (searah jarum jam). */
     @Volatile var displayDegrees: Int = 0
+    @Volatile var bokehEnabled: Boolean = false
+
+    /** Geser preview ke atas, fraksi dari tinggi view. */
+    @Volatile var previewShift: Float = 0.05f
+
+    /** Area (x, y, w, h) preview dalam pixel GL, dipakai untuk memetakan sentuhan. */
+    @Volatile var lastFit: IntArray = intArrayOf(0, 0, 1, 1)
+
+    /** Titik fokus untuk bokeh, koordinat konten 0..1 (y ke atas). */
+    @Volatile private var focusX = 0.5f
+    @Volatile private var focusY = 0.5f
 
     @Volatile private var bufW = 1280
     @Volatile private var bufH = 720
     @Volatile private var sensorOrientation = 90
     @Volatile private var mirror = false
+    @Volatile private var encoding = false
 
     @Volatile var surface: Surface? = null
         private set
 
-    private var blur = RealtimeBlur()
+    private var blurPreview = RealtimeBlur()
+    private var blurVideo: RealtimeBlur? = null
     private var camShader: GlUtil.Shader? = null
+    private var bokehShader: GlUtil.Shader? = null
     private var oesTex = 0
     private var surfaceTexture: SurfaceTexture? = null
     private var sceneTarget: GlUtil.RenderTarget? = null
+    private var videoTarget: GlUtil.RenderTarget? = null
+    private var videoW = 0
+    private var videoH = 0
     private var viewW = 0
     private var viewH = 0
     private val stMatrix = FloatArray(16)
     private val rotMatrix = floatArrayOf(1f, 0f, 0f, 1f)
+
+    private var eglDisplay: EGLDisplay? = null
+    private var eglContext: EGLContext? = null
+    private var previewEglSurface: EGLSurface? = null
+    private var encSurface: EGLSurface? = null
 
     /** Dipanggil dari UI thread sebelum kamera dibuka. */
     fun configure(width: Int, height: Int, orientation: Int, front: Boolean) {
@@ -62,10 +89,27 @@ class CameraRenderer(
         surfaceTexture?.setDefaultBufferSize(width, height)
     }
 
+    /** Apakah konten tampil potret (setelah rotasi sensor & layar). */
+    fun isContentPortrait(): Boolean {
+        val total = totalRotation(sensorOrientation, displayDegrees, mirror)
+        return total == 90 || total == 270
+    }
+
+    /** Pemetaan titik fokus dari sentuhan (koordinat konten, y ke atas). */
+    fun setFocus(u: Float, vTopDown: Float) {
+        focusX = u
+        focusY = 1f - vTopDown
+    }
+
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         // Konteks GL baru: semua objek GL lama sudah tidak valid
-        blur = RealtimeBlur().also { it.init() }
+        blurPreview = RealtimeBlur().also { it.init() }
+        blurVideo = null
+        videoTarget = null
+        encSurface = null
+        encoding = false
         camShader = GlUtil.Shader(VS_CAMERA, FS_CAMERA)
+        bokehShader = GlUtil.Shader(VS_PASS, FS_BOKEH)
         oesTex = GlUtil.createOesTexture()
         sceneTarget = null
 
@@ -88,10 +132,14 @@ class CameraRenderer(
         viewH = height
         sceneTarget?.release()
         sceneTarget = GlUtil.RenderTarget(width, height)
-        blur.setSize(width, height)
+        blurPreview.setSize(width, height)
     }
 
     override fun onDrawFrame(gl: GL10?) {
+        previewEglSurface = EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW)
+        eglDisplay = EGL14.eglGetCurrentDisplay()
+        eglContext = EGL14.eglGetCurrentContext()
+
         val st = surfaceTexture ?: return
         val target = sceneTarget ?: return
         val shader = camShader ?: return
@@ -99,38 +147,99 @@ class CameraRenderer(
         st.updateTexImage()
         st.getTransformMatrix(stMatrix)
 
-        // 1) Frame kamera -> FBO, di-fit ke viewport sesuai aspect hasil rotasi
+        // 1) Preview: kamera -> scene, lalu tampil ke layar dengan bokeh + blur toolbar
+        val fit = fitRect(viewW, viewH, previewShift)
+        lastFit = fit
         target.bind()
         glClear(GL_COLOR_BUFFER_BIT)
-        val fit = fitViewport()
+        glViewport(fit[0], fit[1], fit[2], fit[3])
+        drawCamera(shader)
+        presentToScreen(target.texture, blurPreview, viewW, viewH, fit, regions)
+
+        // 2) Rekam: kirim frame yang sama ke encoder
+        if (encoding) drawEncoderFrame(shader)
+    }
+
+    // ---------- Perekaman ----------
+
+    /** Dipanggil di GL thread (glView.queueEvent). Surface berasal dari MediaRecorder. */
+    fun startEncoder(recorderSurface: Surface, w: Int, h: Int) {
+        val display = EGL14.eglGetCurrentDisplay()
+        val ctx = EGL14.eglGetCurrentContext()
+        eglDisplay = display
+        eglContext = ctx
+        val config = chooseRecordableConfig(display)
+        encSurface = EGL14.eglCreateWindowSurface(
+            display, config, recorderSurface, intArrayOf(EGL14.EGL_NONE), 0
+        )
+        videoW = w
+        videoH = h
+        videoTarget?.release()
+        videoTarget = GlUtil.RenderTarget(w, h)
+        blurVideo?.release()
+        blurVideo = RealtimeBlur().also {
+            it.init()
+            it.setSize(w, h)
+        }
+        encoding = true
+    }
+
+    /** Dipanggil di GL thread. Mengembalikan konteks ke surface preview. */
+    fun stopEncoder() {
+        encoding = false
+        val display = eglDisplay ?: return
+        val ctx = eglContext
+        val preview = previewEglSurface ?: EGL14.EGL_NO_SURFACE
+        EGL14.eglMakeCurrent(display, preview, preview, ctx)
+        encSurface?.let { EGL14.eglDestroySurface(display, it) }
+        encSurface = null
+        videoTarget?.release()
+        videoTarget = null
+        blurVideo?.release()
+        blurVideo = null
+    }
+
+    private fun drawEncoderFrame(shader: GlUtil.Shader) {
+        val display = eglDisplay ?: return
+        val ctx = eglContext ?: return
+        val enc = encSurface ?: return
+        val vt = videoTarget ?: return
+        val vb = blurVideo ?: return
+
+        val fit = fitRect(videoW, videoH, 0f)
+        vt.bind()
+        glClear(GL_COLOR_BUFFER_BIT)
         glViewport(fit[0], fit[1], fit[2], fit[3])
         drawCamera(shader)
 
-        // 2) Tampilkan ke layar + blur realtime untuk toolbar
-        blur.render(target.texture, regions)
+        EGL14.eglMakeCurrent(display, enc, enc, ctx)
+        presentToScreen(vt.texture, vb, videoW, videoH, fit, emptyList())
+        EGLExt.eglPresentationTimeANDROID(display, enc, System.nanoTime())
+        EGL14.eglSwapBuffers(display, enc)
+        val preview = previewEglSurface ?: EGL14.EGL_NO_SURFACE
+        EGL14.eglMakeCurrent(display, preview, preview, ctx)
     }
 
-    /** Area (x, y, w, h) di dalam view yang sesuai aspect, dengan letterbox. */
-    private fun fitViewport(): IntArray {
-        val total = totalRotation(sensorOrientation, displayDegrees, mirror)
-        val rotated = total == 90 || total == 270
-        val contentW = if (rotated) bufH else bufW
-        val contentH = if (rotated) bufW else bufH
-        val contentAspect = contentW.toFloat() / contentH
-        val viewAspect = viewW.toFloat() / viewH
-
-        val w: Int
-        val h: Int
-        if (viewAspect > contentAspect) {
-            h = viewH
-            w = (viewH * contentAspect).roundToInt()
-        } else {
-            w = viewW
-            h = (viewW / contentAspect).roundToInt()
-        }
-        return intArrayOf((viewW - w) / 2, (viewH - h) / 2, w, h)
+    private fun chooseRecordableConfig(display: EGLDisplay): android.opengl.EGLConfig {
+        val attribs = intArrayOf(
+            EGL14.EGL_RED_SIZE, 8,
+            EGL14.EGL_GREEN_SIZE, 8,
+            EGL14.EGL_BLUE_SIZE, 8,
+            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+            EGLExt.EGL_RECORDABLE_ANDROID, 1,
+            EGL14.EGL_NONE
+        )
+        val configs = arrayOfNulls<android.opengl.EGLConfig>(1)
+        val num = IntArray(1)
+        EGL14.eglChooseConfig(display, attribs, 0, configs, 0, 1, num, 0)
+        return configs[0] ?: error("Tidak ada EGL config untuk perekaman")
     }
 
+    // ---------- Pipeline ----------
+
+    /**
+     * Gambar kamera ke scene. Viewport sudah diset pemanggil ke area konten.
+     */
     private fun drawCamera(shader: GlUtil.Shader) {
         // Koreksi rotasi layar saja, karena ST sudah memuat rotasi sensor.
         // Kamera belakang: -displayDegrees, kamera depan: +displayDegrees.
@@ -153,6 +262,78 @@ class CameraRenderer(
         GlUtil.drawFullQuad(shader.aPosition, shader.aTexCoord)
     }
 
+    /**
+     * Tampilkan scene ke framebuffer aktif: bokeh (jika aktif) lalu blur toolbar.
+     * Scene sudah memuat letterbox, jadi pemetaan koordinat langsung (identitas).
+     */
+    private fun presentToScreen(
+        sceneTex: Int,
+        blurObj: RealtimeBlur,
+        w: Int,
+        h: Int,
+        fit: IntArray,
+        regs: List<BlurRegion>
+    ) {
+        val needBlur = bokehEnabled || regs.isNotEmpty()
+        val blurTex = if (needBlur) blurObj.blurScene(sceneTex) else 0
+
+        glBindFramebuffer(GL_FRAMEBUFFER, 0)
+        glViewport(0, 0, w, h)
+        glDisable(GL_BLEND)
+
+        val useBokeh = bokehEnabled && blurTex != 0
+        drawBokeh(sceneTex, if (blurTex != 0) blurTex else sceneTex, w, h, fit, if (useBokeh) 1f else 0f)
+
+        if (regs.isNotEmpty()) blurObj.drawRegions(regs)
+    }
+
+    private fun drawBokeh(sceneTex: Int, blurTex: Int, w: Int, h: Int, fit: IntArray, strength: Float) {
+        val sh = bokehShader ?: return
+        sh.use()
+        glActiveTexture(GL_TEXTURE0)
+        glBindTexture(GL_TEXTURE_2D, sceneTex)
+        glActiveTexture(GL_TEXTURE1)
+        glBindTexture(GL_TEXTURE_2D, blurTex)
+        glUniform1i(sh.loc("uSharp"), 0)
+        glUniform1i(sh.loc("uBlur"), 1)
+        // Fokus dalam koordinat tekstur scene
+        glUniform2f(
+            sh.loc("uFocus"),
+            (fit[0] + focusX * fit[2]) / w,
+            (fit[1] + focusY * fit[3]) / h
+        )
+        // Skala agar jarak dihitung dalam satuan tinggi konten
+        glUniform2f(sh.loc("uScale"), w.toFloat() / fit[3], h.toFloat() / fit[3])
+        glUniform1f(sh.loc("uStrength"), strength)
+        GlUtil.drawFullQuad(sh.aPosition, sh.aTexCoord)
+        glActiveTexture(GL_TEXTURE0)
+    }
+
+    /**
+     * Area konten (fit) di dalam tujuan berukuran dstW x dstH, letterbox,
+     * lalu digeser ke atas sebesar [shift] dari tinggi.
+     */
+    private fun fitRect(dstW: Int, dstH: Int, shift: Float): IntArray {
+        val total = totalRotation(sensorOrientation, displayDegrees, mirror)
+        val rotated = total == 90 || total == 270
+        val contentW = if (rotated) bufH else bufW
+        val contentH = if (rotated) bufW else bufH
+        val aspect = contentW.toFloat() / contentH
+
+        val w: Int
+        val h: Int
+        if (dstW.toFloat() / dstH > aspect) {
+            h = dstH
+            w = (dstH * aspect).roundToInt()
+        } else {
+            w = dstW
+            h = (dstW / aspect).roundToInt()
+        }
+        val x = (dstW - w) / 2
+        val y = ((dstH - h) / 2 + dstH * shift).roundToInt().coerceIn(0, dstH - h)
+        return intArrayOf(x, y, w, h)
+    }
+
     companion object {
         /**
          * Total rotasi (searah jarum jam) dari buffer kamera ke tampilan,
@@ -160,6 +341,16 @@ class CameraRenderer(
          */
         fun totalRotation(sensor: Int, display: Int, front: Boolean): Int =
             if (front) (sensor + display) % 360 else (sensor - display + 360) % 360
+
+        private val VS_PASS = """
+            attribute vec4 aPosition;
+            attribute vec2 aTexCoord;
+            varying vec2 vTex;
+            void main() {
+                gl_Position = aPosition;
+                vTex = aTexCoord;
+            }
+        """.trimIndent()
 
         private val VS_CAMERA = """
             attribute vec4 aPosition;
@@ -193,6 +384,28 @@ class CameraRenderer(
                     col = (col - 128.0) * 1.35 + 128.0;
                 }
                 gl_FragColor = vec4(clamp(col / 255.0, 0.0, 1.0), 1.0);
+            }
+        """.trimIndent()
+
+        /**
+         * Bokeh: area dekat titik fokus tetap tajam, makin jauh makin buram.
+         * Ini falloff radial, bukan depth map.
+         */
+        private val FS_BOKEH = """
+            precision highp float;
+            varying vec2 vTex;
+            uniform sampler2D uSharp;
+            uniform sampler2D uBlur;
+            uniform vec2 uFocus;
+            uniform vec2 uScale;
+            uniform float uStrength;
+            void main() {
+                vec4 sharp = texture2D(uSharp, vTex);
+                vec4 blurred = texture2D(uBlur, vTex);
+                vec2 d = (vTex - uFocus) * uScale;
+                float r = length(d);
+                float mask = smoothstep(0.16, 0.62, r) * uStrength;
+                gl_FragColor = mix(sharp, blurred, mask);
             }
         """.trimIndent()
     }

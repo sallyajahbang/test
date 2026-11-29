@@ -18,11 +18,11 @@ data class BlurRegion(
 /**
  * Blur realtime berbasis GPU.
  *
- * Alur per frame:
- *  1. Scene (frame kamera yang sudah difilter) disalin ke layar.
- *  2. Scene di-downsample ke ukuran kecil (1/[downscale]).
- *  3. Gaussian blur 9-tap, horizontal lalu vertikal, sebanyak [passes] kali.
- *  4. Setiap [BlurRegion] digambar dengan sudut membulat, memakai hasil blur + tint.
+ *  - [blurScene]: downsample scene lalu Gaussian blur (horizontal + vertical).
+ *    Hasilnya bisa dipakai untuk efek bokeh (texture dikembalikan).
+ *  - [drawRegions]: gambar area pill berblur di atas layar, memakai hasil [blurScene] terakhir.
+ *
+ * Ukuran scene harus sama dengan ukuran yang diberikan lewat [setSize].
  */
 class RealtimeBlur(
     private val downscale: Int = 4,
@@ -33,14 +33,12 @@ class RealtimeBlur(
     private var targetA: GlUtil.RenderTarget? = null
     private var targetB: GlUtil.RenderTarget? = null
 
-    private var copyShader: GlUtil.Shader? = null
     private var downShader: GlUtil.Shader? = null
     private var blurShader: GlUtil.Shader? = null
     private var compositeShader: GlUtil.Shader? = null
 
-    /** Harus dipanggil dari GL thread, di dalam konteks GL yang aktif. */
+    /** Harus dipanggil dari GL thread di dalam konteks GL yang aktif. */
     fun init() {
-        copyShader = GlUtil.Shader(VS_PASS, FS_COPY)
         downShader = GlUtil.Shader(VS_PASS, FS_DOWNSAMPLE)
         blurShader = GlUtil.Shader(VS_PASS, FS_BLUR)
         compositeShader = GlUtil.Shader(VS_PASS, FS_COMPOSITE)
@@ -58,26 +56,17 @@ class RealtimeBlur(
         targetB = GlUtil.RenderTarget(dw, dh)
     }
 
-    fun render(sceneTexture: Int, regions: List<BlurRegion>) {
-        val a = targetA ?: return
-        val b = targetB ?: return
-        val copy = copyShader ?: return
-        val down = downShader ?: return
-        val blur = blurShader ?: return
-        val composite = compositeShader ?: return
+    /**
+     * Blur scene. Mengembalikan id texture hasil blur (ukuran kecil),
+     * atau 0 jika belum siap.
+     */
+    fun blurScene(sceneTexture: Int): Int {
+        val a = targetA ?: return 0
+        val b = targetB ?: return 0
+        val down = downShader ?: return 0
+        val blur = blurShader ?: return 0
 
-        // 1) Salin scene ke layar
-        glDisable(GL_BLEND)
-        glBindFramebuffer(GL_FRAMEBUFFER, 0)
-        glViewport(0, 0, width, height)
-        copy.use()
-        bindTexture(0, sceneTexture)
-        glUniform1i(copy.loc("uTex"), 0)
-        GlUtil.drawFullQuad(copy.aPosition, copy.aTexCoord)
-
-        if (regions.isEmpty()) return
-
-        // 2) Downsample scene ke target A
+        // Downsample scene -> A
         a.bind()
         down.use()
         bindTexture(0, sceneTexture)
@@ -85,7 +74,7 @@ class RealtimeBlur(
         glUniform2f(down.loc("uTexel"), 1f / width, 1f / height)
         GlUtil.drawFullQuad(down.aPosition, down.aTexCoord)
 
-        // 3) Gaussian blur bolak-balik A -> B -> A
+        // Gaussian blur bolak-balik A -> B -> A
         blur.use()
         glUniform1i(blur.loc("uTex"), 0)
         repeat(passes) {
@@ -99,8 +88,15 @@ class RealtimeBlur(
             glUniform2f(blur.loc("uDir"), 0f, 1f / a.height)
             GlUtil.drawFullQuad(blur.aPosition, blur.aTexCoord)
         }
+        return a.texture
+    }
 
-        // 4) Komposit area blur dengan sudut membulat dan tint ke layar
+    /** Gambar area berblur di atas layar. Harus dipanggil setelah [blurScene]. */
+    fun drawRegions(regions: List<BlurRegion>) {
+        val a = targetA ?: return
+        val composite = compositeShader ?: return
+        if (regions.isEmpty()) return
+
         glBindFramebuffer(GL_FRAMEBUFFER, 0)
         glViewport(0, 0, width, height)
         glEnable(GL_BLEND)
@@ -130,6 +126,8 @@ class RealtimeBlur(
         targetB?.release()
         targetA = null
         targetB = null
+        width = 0
+        height = 0
     }
 
     private fun bindTexture(unit: Int, texture: Int) {
@@ -145,15 +143,6 @@ class RealtimeBlur(
             void main() {
                 gl_Position = aPosition;
                 vTex = aTexCoord;
-            }
-        """.trimIndent()
-
-        private val FS_COPY = """
-            precision mediump float;
-            varying vec2 vTex;
-            uniform sampler2D uTex;
-            void main() {
-                gl_FragColor = texture2D(uTex, vTex);
             }
         """.trimIndent()
 
