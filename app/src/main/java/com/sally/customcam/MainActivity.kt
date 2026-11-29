@@ -116,6 +116,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnTorch.setOnClickListener { toggleTorch() }
         binding.btnFilter.setOnClickListener { cycleFilter() }
         binding.zoomLabel.text = "1.0x"
+        updateDisplayRotation()
 
         val relayout = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateBlurRegions() }
         binding.topBar.addOnLayoutChangeListener(relayout)
@@ -388,6 +389,22 @@ class MainActivity : AppCompatActivity() {
         binding.glPreview.requestRender()
     }
 
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        updateDisplayRotation()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun updateDisplayRotation() {
+        renderer.displayDegrees = when (windowManager.defaultDisplay.rotation) {
+            Surface.ROTATION_90 -> 90
+            Surface.ROTATION_180 -> 180
+            Surface.ROTATION_270 -> 270
+            else -> 0
+        }
+        binding.glPreview.requestRender()
+    }
+
     // ---------- Image processing ----------
 
     private fun processImage(image: Image) {
@@ -411,7 +428,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyOrientation(src: Bitmap): Bitmap {
         val matrix = Matrix().apply {
-            postRotate(sensorOrientation.toFloat())
+            postRotate(
+                CameraRenderer.totalRotation(sensorOrientation, renderer.displayDegrees, isFrontCamera).toFloat()
+            )
             if (isFrontCamera) postScale(-1f, 1f)
         }
         return Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)

@@ -17,8 +17,11 @@ import kotlin.math.sin
 /**
  * Renderer preview kamera:
  *  - Frame kamera (OES texture) difilter realtime di GLSL.
- *  - Ditampilkan letterbox sesuai aspect sensor (tidak melar).
+ *  - Ditampilkan letterbox sesuai aspect hasil rotasi (sensor + rotasi layar).
  *  - Toolbar diberi blur realtime lewat [RealtimeBlur].
+ *
+ * Catatan rotasi: SurfaceTexture.getTransformMatrix() sudah memuat rotasi sensor,
+ * jadi shader hanya menambahkan koreksi rotasi layar (displayDegrees).
  */
 class CameraRenderer(
     private val glView: GLSurfaceView,
@@ -28,6 +31,9 @@ class CameraRenderer(
     /** 0 None, 1 Grayscale, 2 Warm, 3 Contrast */
     @Volatile var filterMode: Int = 0
     @Volatile var regions: List<BlurRegion> = emptyList()
+
+    /** Rotasi layar saat ini: 0, 90, 180, atau 270 (searah jarum jam). */
+    @Volatile var displayDegrees: Int = 0
 
     @Volatile private var bufW = 1280
     @Volatile private var bufH = 720
@@ -93,7 +99,7 @@ class CameraRenderer(
         st.updateTexImage()
         st.getTransformMatrix(stMatrix)
 
-        // 1) Frame kamera -> FBO, di-fit ke viewport sesuai aspect sensor
+        // 1) Frame kamera -> FBO, di-fit ke viewport sesuai aspect hasil rotasi
         target.bind()
         glClear(GL_COLOR_BUFFER_BIT)
         val fit = fitViewport()
@@ -104,9 +110,10 @@ class CameraRenderer(
         blur.render(target.texture, regions)
     }
 
-    /** Area (x, y, w, h) di dalam view yang sesuai aspect sensor, dengan letterbox. */
+    /** Area (x, y, w, h) di dalam view yang sesuai aspect, dengan letterbox. */
     private fun fitViewport(): IntArray {
-        val rotated = sensorOrientation == 90 || sensorOrientation == 270
+        val total = totalRotation(sensorOrientation, displayDegrees, mirror)
+        val rotated = total == 90 || total == 270
         val contentW = if (rotated) bufH else bufW
         val contentH = if (rotated) bufW else bufH
         val contentAspect = contentW.toFloat() / contentH
@@ -125,9 +132,11 @@ class CameraRenderer(
     }
 
     private fun drawCamera(shader: GlUtil.Shader) {
-        val rad = Math.toRadians(sensorOrientation.toDouble())
-        val c = cos(rad).toFloat()
-        val s = sin(rad).toFloat()
+        // Koreksi rotasi layar saja, karena ST sudah memuat rotasi sensor.
+        // Kamera belakang: -displayDegrees, kamera depan: +displayDegrees.
+        val theta = Math.toRadians((if (mirror) displayDegrees else -displayDegrees).toDouble())
+        val c = cos(theta).toFloat()
+        val s = sin(theta).toFloat()
         rotMatrix[0] = c
         rotMatrix[1] = s
         rotMatrix[2] = -s
@@ -145,6 +154,13 @@ class CameraRenderer(
     }
 
     companion object {
+        /**
+         * Total rotasi (searah jarum jam) dari buffer kamera ke tampilan,
+         * sama dengan rumus resmi Camera2 untuk orientasi preview dan foto.
+         */
+        fun totalRotation(sensor: Int, display: Int, front: Boolean): Int =
+            if (front) (sensor + display) % 360 else (sensor - display + 360) % 360
+
         private val VS_CAMERA = """
             attribute vec4 aPosition;
             attribute vec2 aTexCoord;
@@ -154,9 +170,9 @@ class CameraRenderer(
             varying vec2 vTexCoord;
             void main() {
                 gl_Position = aPosition;
-                // Putar koordinat layar ke orientasi sensor, lalu terapkan transform SurfaceTexture
-                vec2 q = uRot * (aTexCoord - 0.5) + 0.5;
+                vec2 q = aTexCoord;
                 if (uMirror > 0.5) q.x = 1.0 - q.x;
+                q = uRot * (q - 0.5) + 0.5;
                 vTexCoord = (uSTMatrix * vec4(q, 0.0, 1.0)).xy;
             }
         """.trimIndent()
