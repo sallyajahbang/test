@@ -57,6 +57,12 @@ jobs:
             make install_dev
           done
 
+      - name: Generate TDLib sources (host build)
+        run: |
+          cd app/src/main/cpp/td
+          cmake -S . -B build-host -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-host --target prepare_cross_compiling -j"$(nproc)"
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.11.1
