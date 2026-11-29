@@ -1,0 +1,3 @@
+[submodule "app/src/main/cpp/td"]
+	path = app/src/main/cpp/td
+	url = https://github.com/tdlib/td.git
