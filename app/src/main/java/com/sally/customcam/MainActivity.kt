@@ -60,6 +60,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
+import kotlin.math.atan
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -104,6 +105,8 @@ class MainActivity : AppCompatActivity() {
     private var videoRecorder: VideoRecorder? = null
     private var recordStartMs = 0L
     private var upscaleOn = false
+    /** Lebar maksimum stream preview. Lebih besar = zoom lebih tajam. Turun ke 1920 jika perangkat menolak. */
+    private var previewMaxWidth = 3840
     private lateinit var stabilizer: Stabilizer
 
     private var lastMediaUri: Uri? = null
@@ -361,10 +364,18 @@ class MainActivity : AppCompatActivity() {
         maxZoom = if (zoomRange != null) min(zoomRange.upper, 8f)
         else min(chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f, 8f)
 
+        // Sudut pandang sensor (rad), dipakai stabilizer untuk mengubah sudut menjadi geser gambar
+        val physical = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+        val focal = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()
+        if (physical != null && focal != null && focal > 0f) {
+            renderer.fovSensorW = 2f * atan(physical.width / (2f * focal))
+            renderer.fovSensorH = 2f * atan(physical.height / (2f * focal))
+        }
+
         val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return
         val ratio = aspectOption.ratio
         val previewSize = pickSize(
-            map.getOutputSizes(SurfaceTexture::class.java) ?: emptyArray(), ratio, 1920
+            map.getOutputSizes(SurfaceTexture::class.java) ?: emptyArray(), ratio, previewMaxWidth
         ) ?: Size(1280, 720)
         val captureSize = pickSize(
             map.getOutputSizes(ImageFormat.JPEG) ?: emptyArray(), ratio, null
@@ -383,6 +394,7 @@ class MainActivity : AppCompatActivity() {
         zoomCurrent = 1f
         zoomTarget = 1f
         zoomRatio = 1f
+        renderer.zoom = 1f
         cropRect = computeCrop(1f)
         buildZoomChips()
 
@@ -454,7 +466,16 @@ class MainActivity : AppCompatActivity() {
                     }
 
                     override fun onConfigureFailed(session: CameraCaptureSession) {
-                        toast("Gagal konfigurasi kamera")
+                        if (previewMaxWidth > 1920) {
+                            // Perangkat menolak resolusi tinggi: ulangi dengan 1920
+                            previewMaxWidth = 1920
+                            runOnUiThread {
+                                closeCamera()
+                                startIfReady()
+                            }
+                        } else {
+                            toast("Gagal konfigurasi kamera")
+                        }
                     }
                 },
                 bgHandler
@@ -573,6 +594,7 @@ class MainActivity : AppCompatActivity() {
         val diff = zoomTarget - zoomCurrent
         zoomCurrent = if (abs(diff) < 0.003f) zoomTarget else zoomCurrent + diff * 0.2f
         zoomRatio = zoomCurrent
+        renderer.zoom = zoomCurrent
         cropRect = computeCrop(zoomCurrent) ?: cropRect
         updateZoomChips()
         submitZoomRequest()
@@ -1246,8 +1268,17 @@ class MainActivity : AppCompatActivity() {
         val mutable = oriented.copy(Bitmap.Config.ARGB_8888, true)
         oriented.recycle()
 
-        // Filter foto diproses di C++ (native)
-        NativeFilter.applyFilter(mutable, renderer.filterMode, 1.0f)
+        // Filter, bokeh, dan penajaman zoom diproses di C++ (native), urutannya sama dengan preview & video
+        val focus = renderer.photoFocus()
+        NativeFilter.processStill(
+            mutable,
+            renderer.filterMode,
+            1.0f,
+            renderer.bokehEnabled,
+            focus[0],
+            focus[1],
+            CameraRenderer.zoomSharpen(renderer.zoom)
+        )
 
         val uri = saveBitmap(mutable)
         mutable.recycle()

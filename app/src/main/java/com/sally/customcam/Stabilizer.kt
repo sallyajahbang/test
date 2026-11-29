@@ -5,11 +5,20 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
- * Stabilizer video berbasis giroskop.
- * Kecepatan sudut diintegrasi menjadi orientasi HP. Selisih antara orientasi asli
- * dan lintasan halusnya adalah getaran yang dikompensasi di renderer.
+ * Stabilizer berbasis giroskop, dipakai di preview maupun video.
+ *
+ * Kecepatan sudut diintegrasi menjadi orientasi perangkat (tanpa peluruhan).
+ * Lintasan halus (low-pass, berbasis waktu) mengikuti orientasi itu.
+ * Selisih lintasan halus dan orientasi asli adalah getaran yang dikoreksi.
+ * Drift bias gyro yang lambat ikut terbawa lintasan halus, jadi tidak
+ * menghasilkan pergeseran gambar yang terus menumpuk.
  */
 class Stabilizer(context: Context) : SensorEventListener {
 
@@ -21,12 +30,12 @@ class Stabilizer(context: Context) : SensorEventListener {
     private var lastNs = 0L
     private var running = false
 
-    // Orientasi hasil integrasi (rad), dengan peluruhan kecil agar drift tidak menumpuk
-    private var pitch = 0f
-    private var yaw = 0f
-    private var roll = 0f
+    // Orientasi hasil integrasi gyro (rad) terhadap sumbu perangkat
+    private var pitch = 0f // sumbu X perangkat
+    private var yaw = 0f   // sumbu Y perangkat
+    private var roll = 0f  // sumbu Z perangkat (normal layar)
 
-    // Lintasan halus (low-pass) dari orientasi di atas
+    // Lintasan halus dari orientasi di atas (rad)
     private var sPitch = 0f
     private var sYaw = 0f
     private var sRoll = 0f
@@ -37,11 +46,16 @@ class Stabilizer(context: Context) : SensorEventListener {
         sensorManager.registerListener(this, gyro, SensorManager.SENSOR_DELAY_GAME)
     }
 
+    /** Hentikan dan reset semua state, supaya sesi berikutnya mulai dari nol. */
     fun stop() {
         if (!running) return
         running = false
         sensorManager.unregisterListener(this)
-        synchronized(lock) { lastNs = 0L }
+        synchronized(lock) {
+            lastNs = 0L
+            pitch = 0f; yaw = 0f; roll = 0f
+            sPitch = 0f; sYaw = 0f; sRoll = 0f
+        }
     }
 
     override fun onSensorChanged(event: SensorEvent) {
@@ -53,35 +67,62 @@ class Stabilizer(context: Context) : SensorEventListener {
             val dt = (event.timestamp - lastNs) * 1e-9f
             lastNs = event.timestamp
             if (dt <= 0f || dt > 0.1f) return
-            pitch = pitch * LEAK + event.values[0] * dt
-            yaw = yaw * LEAK + event.values[1] * dt
-            roll = roll * LEAK + event.values[2] * dt
+            pitch += event.values[0] * dt
+            yaw += event.values[1] * dt
+            roll += event.values[2] * dt
         }
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
     /**
-     * Koreksi untuk frame ini: [geser X, geser Y, roll] dalam radian.
-     * Dipanggil sekali per frame video dari GL thread.
+     * Koreksi untuk frame ini dalam radian, sudah di ruang konten layar:
+     * [geser horizontal, geser vertikal, roll].
+     *
+     * @param dt jeda sejak pemanggilan sebelumnya (detik), dipakai agar kehalusan
+     *           tidak bergantung pada frame rate.
+     * @param displayDeg rotasi tampilan (0, 90, 180, 270) agar sumbu perangkat
+     *           dipetakan ke sumbu layar yang benar, termasuk saat landscape.
+     * @param mirror true untuk kamera depan (gambar dicerminkan).
      */
-    fun correction(): FloatArray = synchronized(lock) {
-        sPitch += (pitch - sPitch) * SMOOTH
-        sYaw += (yaw - sYaw) * SMOOTH
-        sRoll += (roll - sRoll) * SMOOTH
-        floatArrayOf(
-            (sYaw - yaw) * STAB_SIGN,
-            (sPitch - pitch) * STAB_SIGN,
-            (sRoll - roll) * STAB_SIGN
-        )
+    fun correction(dt: Float, displayDeg: Int, mirror: Boolean): FloatArray = synchronized(lock) {
+        val step = dt.coerceIn(0.001f, 0.1f)
+        val alpha = 1f - exp(-step / SMOOTH_TAU)
+        sPitch += (pitch - sPitch) * alpha
+        sYaw += (yaw - sYaw) * alpha
+        sRoll += (roll - sRoll) * alpha
+
+        // Jaga agar nilai tidak membesar tanpa batas. Kedua nilai digeser bersama,
+        // jadi selisihnya (koreksi) tidak berubah.
+        if (abs(pitch) > RECENTER_LIMIT) { sPitch -= pitch; pitch = 0f }
+        if (abs(yaw) > RECENTER_LIMIT) { sYaw -= yaw; yaw = 0f }
+        if (abs(roll) > RECENTER_LIMIT) { sRoll -= roll; roll = 0f }
+
+        // Selisih dalam sumbu perangkat: yaw -> horizontal, pitch -> vertikal (saat potret)
+        val dYaw = sYaw - yaw
+        val dPitch = sPitch - pitch
+        val dRoll = sRoll - roll
+
+        // Putar ke ruang layar sesuai rotasi tampilan
+        val rad = Math.toRadians(displayDeg.toDouble())
+        val c = cos(rad).toFloat()
+        val s = sin(rad).toFloat()
+        var x = (dYaw * c - dPitch * s) * STAB_SIGN
+        val y = (dYaw * s + dPitch * c) * STAB_SIGN
+        var r = dRoll * STAB_SIGN
+        if (mirror) {
+            x = -x
+            r = -r
+        }
+        floatArrayOf(x, y, r)
     }
 
     companion object {
-        /** Peluruhan per sampel (sekitar 200 Hz), menjaga drift tetap kecil. */
-        private const val LEAK = 0.9995f
+        /** Konstanta waktu lintasan halus (detik). Makin kecil, makin responsif tapi makin goyang. */
+        private const val SMOOTH_TAU = 0.35f
 
-        /** Seberapa cepat lintasan halus mengikuti gerakan (per frame video). */
-        private const val SMOOTH = 0.08f
+        /** Batas nilai integrasi sebelum digeser kembali ke nol. */
+        private const val RECENTER_LIMIT = 100f
 
         /** Ubah ke -1f jika arah stabilisasi terbalik di perangkat. */
         const val STAB_SIGN = 1f

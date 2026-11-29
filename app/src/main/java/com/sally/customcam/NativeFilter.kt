@@ -16,6 +16,21 @@ object NativeFilter {
         System.loadLibrary("sallycam")
     }
 
-    /** Return 0 jika sukses, nilai negatif jika gagal. */
-    external fun applyFilter(bitmap: Bitmap, mode: Int, intensity: Float): Int
+    /**
+     * Terapkan penajaman, filter warna, dan bokeh pada foto (urutannya sama dengan shader preview).
+     *
+     * @param focusU fokus horizontal (0..1, kiri ke kanan)
+     * @param focusV fokus vertikal (0..1, atas ke bawah)
+     * @param sharpen kekuatan penajaman (0..1)
+     * @return 0 jika sukses, nilai negatif jika gagal.
+     */
+    external fun processStill(
+        bitmap: Bitmap,
+        mode: Int,
+        intensity: Float,
+        bokeh: Boolean,
+        focusU: Float,
+        focusV: Float,
+        sharpen: Float
+    ): Int
 }

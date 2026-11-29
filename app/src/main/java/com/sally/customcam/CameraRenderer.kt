@@ -18,10 +18,12 @@ import com.sally.blurkit.GlUtil
 import com.sally.blurkit.RealtimeBlur
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
+import kotlin.math.atan
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.tan
 
 private const val TAG = "SallyCam"
 
@@ -50,13 +52,18 @@ class CameraRenderer(
         private set
     @Volatile var bokehEnabled: Boolean = false
 
-    /** Stabilizer video (giroskop). Hanya berlaku untuk video yang direkam. */
+    /** Stabilizer (giroskop). Berlaku untuk preview dan video yang direkam. */
     @Volatile var stabilizer: Stabilizer? = null
     @Volatile var stabEnabled: Boolean = false
-    private val identityRot = floatArrayOf(1f, 0f, 0f, 1f)
-    private val zeroOffset = floatArrayOf(0f, 0f)
+    /** Zoom digital saat ini (1 = tanpa zoom). Dipakai untuk penajaman dan sudut pandang stabilizer. */
+    @Volatile var zoom: Float = 1f
+    /** Sudut pandang sensor (rad) dari karakteristik kamera; nilai awal bila tidak tersedia. */
+    @Volatile var fovSensorW: Float = 1.2f
+    @Volatile var fovSensorH: Float = 0.9f
     private val stabRot = floatArrayOf(1f, 0f, 0f, 1f)
     private val stabOffset = floatArrayOf(0f, 0f)
+    private var frameStabScale = 1f
+    private var lastStabNs = 0L
 
     /** Kecerahan keseluruhan, dipakai untuk transisi ganti lensa (0 = hitam, 1 = normal). */
     @Volatile var fade: Float = 1f
@@ -128,6 +135,9 @@ class CameraRenderer(
         sampleFocus = true
     }
 
+    /** Titik fokus untuk foto: (u, v) dengan v dari atas, koordinat 0..1. */
+    fun photoFocus(): FloatArray = floatArrayOf(focusX, 1f - focusY)
+
     /** Tandai bahwa frame kamera berikutnya adalah frame pertama setelah kamera dibuka ulang. */
     fun awaitFrame() {
         framePending = true
@@ -184,14 +194,16 @@ class CameraRenderer(
 
         st.updateTexImage()
         st.getTransformMatrix(stMatrix)
+        // Stabilisasi dihitung sekali di sini; preview dan encoder memakai hasil yang sama
+        updateStab()
 
-        // 1) Preview: kamera -> scene, lalu tampil ke layar dengan bokeh + blur toolbar
+        // 1) Preview: kamera -> scene (stabilisasi + penajaman zoom), lalu tampil dengan bokeh + blur toolbar
         val fit = fitRect(viewW, viewH, previewShift)
         lastFit = fit
         target.bind()
         glClear(GL_COLOR_BUFFER_BIT)
         glViewport(fit[0], fit[1], fit[2], fit[3])
-        drawCamera(shader, 1f, identityRot, zeroOffset, 0f)
+        drawCamera(shader, frameStabScale, stabRot, stabOffset, zoomSharpen(zoom))
         if (sampleFocus) {
             sampleFocusColor(fit)
             sampleFocus = false
@@ -265,10 +277,10 @@ class CameraRenderer(
         vt.bind()
         glClear(GL_COLOR_BUFFER_BIT)
         glViewport(fit[0], fit[1], fit[2], fit[3])
-        val scale = stabFor()
-        // Upscale (resolusi video lebih besar dari sumber) diberi sharpening
-        val sharpen = if (max(videoW, videoH) > max(bufW, bufH)) 0.5f else 0f
-        drawCamera(shader, scale, stabRot, stabOffset, sharpen)
+        // Upscale (resolusi video lebih besar dari sumber) dan zoom diberi penajaman
+        val upscale = if (max(videoW, videoH) > max(bufW, bufH)) 0.5f else 0f
+        val sharpen = max(upscale, zoomSharpen(zoom))
+        drawCamera(shader, frameStabScale, stabRot, stabOffset, sharpen)
 
         if (!EGL14.eglMakeCurrent(display, enc, enc, ctx)) {
             reportError("eglMakeCurrent ke encoder gagal (0x${hex(EGL14.eglGetError())})")
@@ -352,23 +364,42 @@ class CameraRenderer(
         GlUtil.drawFullQuad(shader.aPosition, shader.aTexCoord)
     }
 
-    /** Parameter stabilisasi untuk frame video ini. Mengembalikan skala crop. */
-    private fun stabFor(): Float {
+    /**
+     * Hitung parameter stabilisasi untuk frame ini (sekali per render GL).
+     * Sudut koreksi dari giroskop diubah menjadi fraksi lebar/tinggi frame
+     * memakai sudut pandang efektif setelah zoom.
+     */
+    private fun updateStab() {
+        val now = System.nanoTime()
+        val dt = if (lastStabNs == 0L) 1f / 30f else ((now - lastStabNs) * 1e-9f).coerceIn(0.001f, 0.1f)
+        lastStabNs = now
+
         val s = stabilizer
         if (!stabEnabled || s == null || !s.available) {
             stabRot[0] = 1f; stabRot[1] = 0f; stabRot[2] = 0f; stabRot[3] = 1f
             stabOffset[0] = 0f; stabOffset[1] = 0f
-            return 1f
+            frameStabScale = 1f
+            return
         }
-        val c = s.correction()
-        val k = 1f / 1.2f // perkiraan sudut -> pergeseran frame (fraksi lebar)
-        stabOffset[0] = (c[0] * k).coerceIn(-STAB_MAX, STAB_MAX)
-        stabOffset[1] = (c[1] * k).coerceIn(-STAB_MAX, STAB_MAX)
+
+        val total = totalRotation(sensorOrientation, displayDegrees, mirror)
+        val rotated = total == 90 || total == 270
+        val z = max(1f, zoom)
+        // Saat konten diputar, lebar konten sesuai tinggi sensor
+        val fovX = effectiveFov(if (rotated) fovSensorH else fovSensorW, z)
+        val fovY = effectiveFov(if (rotated) fovSensorW else fovSensorH, z)
+
+        val c = s.correction(dt, displayDegrees, mirror) // [geser X, geser Y, roll] dalam radian
+        stabOffset[0] = (c[0] / fovX).coerceIn(-STAB_MAX, STAB_MAX)
+        stabOffset[1] = (c[1] / fovY).coerceIn(-STAB_MAX, STAB_MAX)
         val cr = cos(c[2].toDouble()).toFloat()
         val sr = sin(c[2].toDouble()).toFloat()
         stabRot[0] = cr; stabRot[1] = sr; stabRot[2] = -sr; stabRot[3] = cr
-        return STAB_SCALE
+        frameStabScale = STAB_SCALE
     }
+
+    /** Sudut pandang efektif setelah zoom digital: 2 * atan(tan(fov/2) / zoom). */
+    private fun effectiveFov(fov: Float, z: Float): Float = 2f * atan(tan(fov / 2f) / z)
 
     /**
      * Tampilkan scene ke framebuffer aktif: bokeh (jika aktif) lalu blur toolbar.
@@ -470,6 +501,12 @@ class CameraRenderer(
          */
         fun totalRotation(sensor: Int, display: Int, front: Boolean): Int =
             if (front) (sensor + display) % 360 else (sensor - display + 360) % 360
+
+        /**
+         * Kekuatan penajaman untuk zoom: 0 di 1x, naik ke 0.6 agar tidak terlalu bergerigi.
+         * Dipakai di preview, video, dan foto supaya hasil zoom tampak lebih tajam.
+         */
+        fun zoomSharpen(zoom: Float): Float = ((zoom - 1f) * 0.2f).coerceIn(0f, 0.6f)
 
         private val VS_PASS = """
             attribute vec4 aPosition;
