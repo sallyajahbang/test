@@ -1,34 +1,40 @@
 package com.sally.blur
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.SurfaceTexture
 import android.opengl.GLSurfaceView
 import android.util.AttributeSet
 import android.view.View
 import android.view.ViewTreeObserver
+import android.view.animation.DecelerateInterpolator
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Pengaturan efek blur kaca.
- * radius: jarak sampel Kawase, makin besar makin kabur (default 1.5).
- * passes: jumlah iterasi blur, 1..8 (default 4).
- * tint: kadar putih di atas blur, 0..1 (default 0.08).
+ * Gaya liquid glass.
+ * radius: jarak sampel Kawase, makin besar makin kabur.
+ * passes: iterasi blur, 0..8.
+ * tint: kadar putih di atas kaca, 0..1.
+ * refraction: kekuatan pembiasan di tepi (0 = tanpa lensa).
+ * edgeDp: lebar zona tepi lensa dan highlight.
  */
 data class BlurStyle(
-    val radius: Float = 1.5f,
+    val radius: Float = 2.0f,
     val passes: Int = 4,
-    val tint: Float = 0.08f,
+    val tint: Float = 0.06f,
+    val refraction: Float = 1.0f,
+    val edgeDp: Float = 18f,
 )
 
 /**
- * Permukaan GL yang menampilkan preview kamera dan blur GPU di area view yang
- * didaftarkan. Letakkan di bawah semua UI. Hanya butuh OpenGL ES 2.0 + FBO,
- * sehingga berjalan di Android 10 (API 29) ke atas.
- *
- * Panggil onResume() dan onPause() dari Activity seperti GLSurfaceView biasa.
+ * Permukaan GL: preview kamera (aspek terjaga) + liquid glass di area yang didaftarkan.
+ * Letakkan di paling bawah, di bawah semua UI. Butuh OpenGL ES 2.0 + FBO.
+ * Panggil onResume() dan onPause() dari Activity.
  */
 class BlurSurface @JvmOverloads constructor(
     context: Context,
@@ -38,18 +44,24 @@ class BlurSurface @JvmOverloads constructor(
     /** Dipanggil di UI thread saat texture kamera siap. Berikan ke CameraX. */
     var onTextureReady: ((SurfaceTexture) -> Unit)? = null
 
+    /** Dipanggil sekali di UI thread ketika frame kamera pertama sudah tampil. */
+    var onFirstFrame: (() -> Unit)? = null
+
     private class Tracked(
         val view: View,
         var cornerRadiusPx: Float,
         val listener: ViewTreeObserver.OnPreDrawListener,
     )
 
-    // Diakses hanya dari UI thread
+    private val density = resources.displayMetrics.density
+
+    // Hanya diakses dari UI thread
     private val tracked = LinkedHashMap<View, Tracked>()
+    private var ratioAnimator: ValueAnimator? = null
 
     // Diset dari UI thread, dibaca di GL thread
-    @Volatile private var srcShort = 1080f
-    @Volatile private var srcLong = 1440f
+    @Volatile private var srcW = 1920f
+    @Volatile private var srcH = 1080f
     @Volatile private var ratioW = 3f
     @Volatile private var ratioH = 4f
     @Volatile private var style = BlurStyle()
@@ -60,6 +72,7 @@ class BlurSurface @JvmOverloads constructor(
     private var surfaceTexture: SurfaceTexture? = null
     private var surfW = 1
     private var surfH = 1
+    private var firstFrameSent = false
 
     init {
         setEGLContextClientVersion(2)
@@ -69,18 +82,39 @@ class BlurSurface @JvmOverloads constructor(
 
     // ---------- API publik ----------
 
-    /** Ukuran sumber kamera (preview), dalam piksel. Urutan bebas. */
+    /** Ukuran buffer kamera (preview) apa adanya, sebelum rotasi. */
     fun setSourceSize(width: Int, height: Int) {
-        srcShort = min(width, height).toFloat()
-        srcLong = max(width, height).toFloat()
+        srcW = width.toFloat()
+        srcH = height.toFloat()
         requestRender()
     }
 
-    /** Rasio tampilan, misalnya 3:4. Preview langsung berubah tanpa rebind kamera. */
-    fun setRatio(w: Int, h: Int) {
-        ratioW = w.toFloat()
-        ratioH = h.toFloat()
+    /** Rasio tampilan langsung, misalnya 3 dan 4 untuk 3:4. */
+    fun setAspect(w: Float, h: Float) {
+        ratioW = w
+        ratioH = h
         requestRender()
+    }
+
+    fun setRatio(w: Int, h: Int) = setAspect(w.toFloat(), h.toFloat())
+
+    /** Transisi rasio yang halus. onEnd dipanggil saat animasi selesai. */
+    fun animateRatio(w: Int, h: Int, durationMs: Long = 380L, onEnd: (() -> Unit)? = null) {
+        ratioAnimator?.cancel()
+        val fromW = ratioW
+        val fromH = ratioH
+        ratioAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = durationMs
+            interpolator = DecelerateInterpolator()
+            addUpdateListener {
+                val t = it.animatedFraction
+                setAspect(fromW + (w - fromW) * t, fromH + (h - fromH) * t)
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) { onEnd?.invoke() }
+            })
+            start()
+        }
     }
 
     fun setStyle(newStyle: BlurStyle) {
@@ -89,8 +123,8 @@ class BlurSurface @JvmOverloads constructor(
     }
 
     /**
-     * Daftarkan view sebagai area kaca. Area di bawahnya akan di-blur di GPU.
-     * Aman dipanggil berulang: radius akan diperbarui.
+     * Daftarkan view sebagai area kaca. Pakai CAPSULE untuk bentuk pil/lingkaran
+     * (radius = setengah sisi terpendek), atau nilai px untuk sudut biasa.
      */
     fun track(view: View, cornerRadiusPx: Float = 0f) {
         tracked[view]?.let {
@@ -104,7 +138,6 @@ class BlurSurface @JvmOverloads constructor(
         refresh()
     }
 
-    /** Hentikan blur untuk view ini. Dipanggil otomatis oleh BlurView saat lepas dari window. */
     fun untrack(view: View) {
         val t = tracked.remove(view) ?: return
         if (t.view.viewTreeObserver.isAlive) {
@@ -130,14 +163,16 @@ class BlurSurface @JvmOverloads constructor(
             v.getLocationOnScreen(loc)
             val left = (loc[0] - origin[0]).toFloat()
             val top = (loc[1] - origin[1]).toFloat()
+            val w = v.width.toFloat()
+            val h = v.height.toFloat()
+            val radius = if (t.cornerRadiusPx < 0f) min(w, h) / 2f else t.cornerRadiusPx
 
             val b = n * 5
             out[b] = left
-            // GL: origin di kiri-bawah
-            out[b + 1] = (height - (top + v.height))
-            out[b + 2] = v.width.toFloat()
-            out[b + 3] = v.height.toFloat()
-            out[b + 4] = t.cornerRadiusPx
+            out[b + 1] = (height - (top + h))   // GL: origin kiri-bawah
+            out[b + 2] = w
+            out[b + 3] = h
+            out[b + 4] = radius
             n++
         }
         rects = out.copyOf(n * 5)
@@ -151,6 +186,7 @@ class BlurSurface @JvmOverloads constructor(
         val st = SurfaceTexture(texId)
         st.setOnFrameAvailableListener(this)
         surfaceTexture = st
+        firstFrameSent = false
         post { onTextureReady?.invoke(st) }
     }
 
@@ -168,12 +204,18 @@ class BlurSurface @JvmOverloads constructor(
         val s = style
         val params = floatArrayOf(
             surfW.toFloat(), surfH.toFloat(),
-            srcShort, srcLong,
+            srcW, srcH,
             ratioW, ratioH,
             s.radius, s.passes.coerceIn(0, 8).toFloat(), s.tint,
             (r.size / 5).toFloat(),
+            max(s.edgeDp * density, 1f), s.refraction,
         )
         BlurNative.nativeDraw(texMatrix, params, r)
+
+        if (!firstFrameSent) {
+            firstFrameSent = true
+            post { onFirstFrame?.invoke() }
+        }
     }
 
     override fun onFrameAvailable(st: SurfaceTexture) {
@@ -182,5 +224,7 @@ class BlurSurface @JvmOverloads constructor(
 
     companion object {
         const val MAX_REGIONS = 8
+        /** Nilai radius khusus: bentuk kapsul (pil atau lingkaran). */
+        const val CAPSULE = -1f
     }
 }

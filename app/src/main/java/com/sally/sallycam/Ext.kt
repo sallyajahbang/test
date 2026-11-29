@@ -6,7 +6,7 @@ import android.view.View
 
 fun Context.dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
-/** Animasi kecil saat ditekan, untuk semua tombol custom. */
+/** Animasi kecil saat ditekan. Mengembalikan false agar onClick tetap jalan. */
 fun View.pressScale(scale: Float = 0.92f) {
     setOnTouchListener { v, e ->
         when (e.actionMasked) {
@@ -15,6 +15,6 @@ fun View.pressScale(scale: Float = 0.92f) {
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
                 v.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
         }
-        false // tetap teruskan event agar onClick jalan
+        false
     }
 }

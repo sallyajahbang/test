@@ -4,52 +4,73 @@ import android.content.Context
 import android.graphics.drawable.GradientDrawable
 import android.util.AttributeSet
 import android.widget.FrameLayout
-import kotlin.math.max
+import kotlin.math.min
 
 /**
- * View kaca. Saat dilampirkan ke window, area-nya otomatis didaftarkan ke
- * BlurSurface sehingga di belakangnya di-blur di GPU.
+ * View kaca. Saat dilampirkan ke window, area-nya didaftarkan ke BlurSurface
+ * dan dirender sebagai liquid glass di GPU.
  */
-class BlurView @JvmOverloads constructor(
+open class BlurView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
     defStyleAttr: Int = 0,
 ) : FrameLayout(context, attrs, defStyleAttr) {
 
+    private val density = resources.displayMetrics.density
     private var cornerPx = 0f
+    private val fill = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        setColor(0x14FFFFFF)
+    }
 
-    /** Surface yang menampilkan blur. Set sebelum atau sesudah view ditampilkan. */
+    /** Surface yang menampilkan kaca. */
     var surface: BlurSurface? = null
         set(value) {
             if (field === value) return
             if (isAttachedToWindow) field?.untrack(this)
             field = value
-            if (isAttachedToWindow) value?.track(this, cornerPx)
+            if (isAttachedToWindow) value?.track(this, radiusArg())
         }
 
-    /** Sudut membulat dalam dp. Harus sama dengan bentuk background. */
+    /** Bentuk kapsul: pil atau lingkaran (kalau sisi sama). */
+    var capsule: Boolean = false
+        set(value) {
+            field = value
+            updateFill()
+            refreshTrack()
+        }
+
+    /** Sudut membulat dalam dp (dipakai bila capsule = false). */
     var cornerRadiusDp: Float = 0f
         set(value) {
             field = value
-            cornerPx = value * resources.displayMetrics.density
-            background = glassBackground()
-            if (isAttachedToWindow) surface?.track(this, cornerPx)
+            cornerPx = value * density
+            updateFill()
+            refreshTrack()
         }
 
     init {
-        background = glassBackground()
+        background = fill
     }
 
-    private fun glassBackground() = GradientDrawable().apply {
-        shape = GradientDrawable.RECTANGLE
-        cornerRadius = cornerPx
-        setColor(0x1AFFFFFF)
-        setStroke(max(1, (resources.displayMetrics.density * 0.5f).toInt()), 0x59FFFFFF)
+    private fun radiusArg(): Float = if (capsule) BlurSurface.CAPSULE else cornerPx
+
+    private fun refreshTrack() {
+        if (isAttachedToWindow) surface?.track(this, radiusArg())
+    }
+
+    private fun updateFill() {
+        fill.cornerRadius = if (capsule) min(width, height) / 2f else cornerPx
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        updateFill()
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        surface?.track(this, cornerPx)
+        surface?.track(this, radiusArg())
     }
 
     override fun onDetachedFromWindow() {
