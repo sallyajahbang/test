@@ -1,7 +1,6 @@
 package com.sally.customcam
 
 import android.Manifest
-import android.animation.Animator
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.ContentUris
@@ -31,6 +30,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
@@ -38,6 +38,7 @@ import android.util.Size
 import android.view.Choreographer
 import android.view.GestureDetector
 import android.view.Gravity
+import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.Surface
@@ -45,13 +46,18 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.animation.DecelerateInterpolator
+import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.TextView
+import android.widget.VideoView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.animation.doOnEnd
 import androidx.core.content.ContextCompat
+import androidx.recyclerview.widget.RecyclerView
+import androidx.viewpager2.widget.ViewPager2
 import com.sally.blurkit.BlurRegion
 import com.sally.customcam.databinding.ActivityMainBinding
 import java.util.Locale
@@ -60,12 +66,13 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
-import kotlin.math.atan
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** Rasio sensor dasar untuk stream kamera. Rasio pilihan pengguna dibuat dengan crop, jadi kamera tidak dibuka ulang. */
 private const val BASE_SENSOR_RATIO = 4f / 3f
+
+private const val LOG_TAG = "SallyCam"
 
 class MainActivity : AppCompatActivity() {
 
@@ -73,6 +80,9 @@ class MainActivity : AppCompatActivity() {
 
     /** Rasio lebar/tinggi (landscape) dengan labelnya. */
     private data class AspectOption(val label: String, val ratio: Float)
+
+    /** Satu hasil (foto/video) di folder SallyCam. */
+    private data class MediaItem(val uri: Uri, val isVideo: Boolean, val dateAdded: Long)
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var renderer: CameraRenderer
@@ -87,8 +97,12 @@ class MainActivity : AppCompatActivity() {
     private var sensorOrientation = 90
     private var activeArray: Rect? = null
     @Volatile private var cropRect: Rect? = null
-    private var previewAspect = 4f / 3f
+    private var previewAspect = BASE_SENSOR_RATIO
+    /** Lebar maksimum stream preview. Turun ke 1920 jika perangkat menolak. */
+    private var previewMaxWidth = 3840
     private var maxZoom = 1f
+    /** Zoom minimum (0.5 jika ada lensa ultra-wide di kamera logis). */
+    private var minZoom = 1f
     private var useZoomRatio = false
 
     // Zoom: nilai target dari UI, nilai saat ini dihaluskan per frame
@@ -107,19 +121,12 @@ class MainActivity : AppCompatActivity() {
     private var recording = false
     private var videoRecorder: VideoRecorder? = null
     private var recordStartMs = 0L
-    private var upscaleOn = false
-    /** Lebar maksimum stream preview. Lebih besar = zoom lebih tajam. Turun ke 1920 jika perangkat menolak. */
-    private var previewMaxWidth = 3840
-    /** Zoom minimum (0.5 jika ada lensa ultra-wide di kamera logis). */
-    private var minZoom = 1f
-    private var supportsOis = false
-    private var supportsHqNr = false
-    private var supportsHqEdge = false
-    private lateinit var stabilizer: Stabilizer
 
-    private var lastMediaUri: Uri? = null
-    private var lastMediaIsVideo = false
+    // Hasil di folder SallyCam (terbaru di depan) dan halaman viewer yang sedang dibuka
+    private var mediaItems: List<MediaItem> = emptyList()
+    private var viewerPos = 0
     private val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val viewerAdapter = MediaAdapter()
 
     private lateinit var bgThread: HandlerThread
     private lateinit var bgHandler: Handler
@@ -147,6 +154,7 @@ class MainActivity : AppCompatActivity() {
         ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(detector: ScaleGestureDetector): Boolean {
                 setZoomTarget(zoomTarget * detector.scaleFactor)
+                showZoomSlider()
                 return true
             }
         })
@@ -156,6 +164,7 @@ class MainActivity : AppCompatActivity() {
         GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDoubleTap(e: MotionEvent): Boolean {
                 setZoomTarget(1f)
+                showZoomSlider()
                 return true
             }
 
@@ -199,6 +208,15 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
+    /** Slider zoom hilang sendiri setelah beberapa detik tanpa disentuh. */
+    private val zoomSliderHide = Runnable {
+        binding.zoomSlider.animate().alpha(0f).setDuration(200).withEndAction {
+            binding.zoomSlider.visibility = View.GONE
+        }.start()
+    }
+
+    // ---------- Siklus hidup ----------
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
@@ -214,11 +232,6 @@ class MainActivity : AppCompatActivity() {
         binding.glPreview.setEGLContextClientVersion(2)
         binding.glPreview.setEGLConfigChooser(RecordableConfigChooser())
         binding.glPreview.setRenderer(renderer)
-        stabilizer = Stabilizer(this)
-        renderer.stabilizer = stabilizer
-        // Stabilizer aktif secara default bila perangkat punya giroskop
-        renderer.stabEnabled = stabilizer.available
-        binding.btnStab.alpha = if (stabilizer.available) 1f else 0.5f
         binding.glPreview.renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
 
         binding.glPreview.setOnTouchListener { _, event ->
@@ -233,12 +246,15 @@ class MainActivity : AppCompatActivity() {
         binding.btnSwitch.setOnClickListener { switchCamera() }
         binding.btnTorch.setOnClickListener { toggleTorch() }
         binding.btnFilter.setOnClickListener { cycleFilter() }
-        binding.btnBokeh.setOnClickListener { toggleBokeh() }
-        binding.btnStab.setOnClickListener { toggleStab() }
-        binding.btnUpscale.setOnClickListener { toggleUpscale() }
         binding.btnAspect.setOnClickListener { showAspectDialog() }
         binding.modePhoto.setOnClickListener { setMode(Mode.PHOTO) }
         binding.modeVideo.setOnClickListener { setMode(Mode.VIDEO) }
+
+        // Pill pemilih mode
+        binding.modeIndicator.background = GradientDrawable().apply {
+            cornerRadius = dp(17).toFloat()
+            setColor(Color.argb(60, 255, 255, 255))
+        }
 
         // Thumbnail: bentuk lingkaran dengan outline putih
         binding.btnThumb.clipToOutline = true
@@ -248,12 +264,26 @@ class MainActivity : AppCompatActivity() {
             setColor(Color.parseColor("#33FFFFFF"))
             setStroke(dp(2), Color.WHITE)
         }
-        binding.btnThumb.setOnClickListener { openViewer() }
+        binding.btnThumb.setOnClickListener { openViewer(0) }
 
-        binding.viewerClose.setOnClickListener { closeViewer() }
-        binding.viewerVideo.setOnClickListener {
-            if (binding.viewerVideo.isPlaying) binding.viewerVideo.pause() else binding.viewerVideo.start()
+        // Slider zoom: geser langsung mengubah zoom
+        binding.zoomSlider.addOnChangeListener { _, value, fromUser ->
+            if (fromUser) {
+                setZoomTarget(value)
+                showZoomSlider()
+            }
         }
+
+        // Viewer: ViewPager2 untuk geser kiri/kanan antar hasil
+        binding.viewerPager.adapter = viewerAdapter
+        binding.viewerPager.offscreenPageLimit = 1
+        binding.viewerPager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
+            override fun onPageSelected(position: Int) {
+                viewerPos = position
+                viewerAdapter.live.forEach { it.select(it.position == position) }
+            }
+        })
+        binding.viewerClose.setOnClickListener { closeViewer() }
 
         binding.overlay.setOnClickListener { hideOverlay() }
         binding.dialogButton.setOnClickListener { hideOverlay() }
@@ -272,9 +302,9 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        updateModeUi()
+        updateModeUi(animate = false)
         updateDisplayRotation()
-        refreshLatestMedia()
+        loadMedia()
 
         val relayout = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateBlurRegions() }
         binding.topBar.addOnLayoutChangeListener(relayout)
@@ -297,7 +327,6 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         startBackgroundThread()
         binding.glPreview.onResume()
-        stabilizer.start()
         if (!hasCameraPermission()) {
             permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
         } else {
@@ -309,7 +338,6 @@ class MainActivity : AppCompatActivity() {
         if (recording) stopVideo()
         closeCamera()
         previewSurface = null
-        stabilizer.stop()
         binding.glPreview.onPause()
         stopBackgroundThread()
         super.onPause()
@@ -319,8 +347,6 @@ class MainActivity : AppCompatActivity() {
         super.onConfigurationChanged(newConfig)
         updateDisplayRotation()
     }
-
-    // ---------- Lifecycle helpers ----------
 
     private fun hasCameraPermission() =
         ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
@@ -355,7 +381,7 @@ class MainActivity : AppCompatActivity() {
         binding.glPreview.requestRender()
     }
 
-    // ---------- Camera setup ----------
+    // ---------- Setup kamera ----------
 
     @SuppressLint("MissingPermission")
     private fun openCamera() {
@@ -377,25 +403,14 @@ class MainActivity : AppCompatActivity() {
         // Di kamera logis (multi-lensa), zoom di bawah 1x berpindah ke lensa ultra-wide secara otomatis
         minZoom = zoomRange?.lower ?: 1f
 
-        readCameraCapabilities(chars)
-
-        // Sudut pandang sensor (rad), dipakai stabilizer untuk mengubah sudut menjadi geser gambar
-        val physical = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
-        val focal = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()
-        if (physical != null && focal != null && focal > 0f) {
-            renderer.fovSensorW = 2f * atan(physical.width / (2f * focal))
-            renderer.fovSensorH = 2f * atan(physical.height / (2f * focal))
-        }
-
         val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return
         // Stream kamera memakai rasio sensor dasar. Rasio pilihan diterapkan lewat crop di renderer.
-        val ratio = BASE_SENSOR_RATIO
         renderer.targetAspect = aspectOption.ratio
         val previewSize = pickSize(
-            map.getOutputSizes(SurfaceTexture::class.java) ?: emptyArray(), ratio, previewMaxWidth
+            map.getOutputSizes(SurfaceTexture::class.java) ?: emptyArray(), BASE_SENSOR_RATIO, previewMaxWidth
         ) ?: Size(1280, 720)
         val captureSize = pickSize(
-            map.getOutputSizes(ImageFormat.JPEG) ?: emptyArray(), ratio, null
+            map.getOutputSizes(ImageFormat.JPEG) ?: emptyArray(), BASE_SENSOR_RATIO, null
         ) ?: return
 
         previewAspect = previewSize.width.toFloat() / previewSize.height
@@ -414,6 +429,7 @@ class MainActivity : AppCompatActivity() {
         renderer.zoom = 1f
         cropRect = computeCrop(1f)
         buildZoomChips()
+        configureZoomSlider()
 
         try {
             cameraManager.openCamera(id, stateCallback, bgHandler)
@@ -466,7 +482,6 @@ class MainActivity : AppCompatActivity() {
                 set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
                 set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
                 set(CaptureRequest.FLASH_MODE, flashMode())
-                if (supportsOis) set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, oisMode())
                 applyZoomTo(this, zoomRatio)
             }
             previewBuilder = builder
@@ -527,15 +542,16 @@ class MainActivity : AppCompatActivity() {
                 renderer.fade = it.animatedValue as Float
                 binding.glPreview.requestRender()
             }
-            if (end != null) doOnEnd { end() }
+            if (end != null) {
+                addListener(object : android.animation.AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: android.animation.Animator) = end()
+                })
+            }
             start()
         }
     }
 
-    /**
-     * Ganti kamera/rasio dengan transisi: layar memudar ke hitam, kamera dibuka ulang,
-     * lalu memudar kembali saat frame pertama sudah masuk.
-     */
+    /** Ganti kamera dengan transisi: layar memudar ke hitam, kamera dibuka ulang, lalu memudar kembali. */
     private fun reopenWithFade(change: () -> Unit) {
         fadeTo(0f, 160L) {
             closeCamera()
@@ -559,7 +575,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // ---------- Zoom (halus, per frame) ----------
+    // ---------- Zoom (chip + slider) ----------
 
     /** Crop sensor dengan rasio sama dengan preview, dipakai bila zoom lewat crop. */
     private fun computeCrop(zoom: Float): Rect? {
@@ -615,6 +631,9 @@ class MainActivity : AppCompatActivity() {
         zoomRatio = zoomCurrent
         renderer.zoom = zoomCurrent
         cropRect = computeCrop(zoomCurrent) ?: cropRect
+        if (binding.zoomSlider.visibility == View.VISIBLE) {
+            binding.zoomSlider.value = zoomCurrent.coerceIn(binding.zoomSlider.valueFrom, binding.zoomSlider.valueTo)
+        }
         updateZoomChips()
         submitZoomRequest()
         if (zoomCurrent != zoomTarget) scheduleZoomFrame()
@@ -637,6 +656,30 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Rentang slider mengikuti kemampuan zoom kamera. Urutan pengisian menjaga nilai tetap valid. */
+    private fun configureZoomSlider() {
+        val s = binding.zoomSlider
+        s.valueFrom = 0f
+        s.valueTo = 10f
+        s.value = 1f
+        s.valueFrom = minZoom
+        s.valueTo = maxOf(maxZoom, minZoom + 0.1f)
+        s.value = zoomCurrent.coerceIn(s.valueFrom, s.valueTo)
+    }
+
+    /** Tampilkan slider zoom dan reset timer hilangnya. */
+    private fun showZoomSlider() {
+        val s = binding.zoomSlider
+        s.removeCallbacks(zoomSliderHide)
+        s.animate().cancel()
+        if (s.visibility != View.VISIBLE) {
+            s.alpha = 0f
+            s.visibility = View.VISIBLE
+        }
+        s.animate().alpha(1f).setDuration(160).start()
+        s.postDelayed(zoomSliderHide, 2500)
+    }
+
     private fun buildZoomChips() {
         binding.zoomList.removeAllViews()
         zoomPresets.filter { it >= minZoom - 0.01f && it <= maxZoom + 0.01f }.forEach { preset ->
@@ -645,7 +688,10 @@ class MainActivity : AppCompatActivity() {
                 textSize = 14f
                 setPadding(dp(14), dp(8), dp(14), dp(8))
                 tag = preset
-                setOnClickListener { setZoomTarget(preset) }
+                setOnClickListener {
+                    setZoomTarget(preset)
+                    showZoomSlider()
+                }
             }
             binding.zoomList.addView(chip)
         }
@@ -689,64 +735,48 @@ class MainActivity : AppCompatActivity() {
         toast("Filter: ${filterNames[renderer.filterMode]}")
     }
 
-    private fun toggleBokeh() {
-        renderer.bokehEnabled = !renderer.bokehEnabled
-        binding.btnBokeh.alpha = if (renderer.bokehEnabled) 1f else 0.5f
-        toast(if (renderer.bokehEnabled) "Bokeh aktif" else "Bokeh nonaktif")
-        binding.glPreview.requestRender()
-    }
-
-    private fun toggleStab() {
-        if (!stabilizer.available) {
-            toast("Giroskop tidak tersedia di perangkat ini")
-            return
-        }
-        renderer.stabEnabled = !renderer.stabEnabled
-        binding.btnStab.alpha = if (renderer.stabEnabled) 1f else 0.5f
-        toast(if (renderer.stabEnabled) "Stabilizer aktif" else "Stabilizer nonaktif")
-        // OIS (lensa) menangani getaran secara realtime, di preview maupun video
-        if (supportsOis) {
-            bgHandler.post {
-                val builder = previewBuilder ?: return@post
-                val session = captureSession ?: return@post
-                builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, oisMode())
-                try {
-                    session.setRepeatingRequest(builder.build(), null, bgHandler)
-                } catch (e: Exception) {
-                    // sesi sedang ditutup, abaikan
-                }
-            }
-        }
-    }
-
-    private fun toggleUpscale() {
-        if (recording) {
-            toast("Tidak bisa mengubah kualitas saat merekam")
-            return
-        }
-        upscaleOn = !upscaleOn
-        binding.btnUpscale.alpha = if (upscaleOn) 1f else 0.5f
-        toast(if (upscaleOn) "Rekam 4K (upscale)" else "Rekam 1080p")
-    }
-
     private fun setMode(m: Mode) {
         if (recording || mode == m) return
         mode = m
-        updateModeUi()
+        updateModeUi(animate = true)
+        // Preview sedikit meredup lalu kembali, sebagai transisi antar mode
+        fadeTo(0.6f, 120L) { fadeTo(1f, 220L) }
     }
 
-    private fun updateModeUi() {
+    private fun updateModeUi(animate: Boolean) {
         val yellow = Color.parseColor("#FFD60A")
         val dim = Color.argb(179, 255, 255, 255)
         binding.modePhoto.setTextColor(if (mode == Mode.PHOTO) yellow else dim)
         binding.modeVideo.setTextColor(if (mode == Mode.VIDEO) yellow else dim)
-        binding.btnShutter.setImageResource(
-            when {
-                recording -> R.drawable.ic_stop
-                mode == Mode.VIDEO -> R.drawable.ic_record
-                else -> R.drawable.ic_shutter
-            }
-        )
+
+        // Indikator meluncur ke label yang dipilih
+        val target = if (mode == Mode.VIDEO) dp(96).toFloat() else 0f
+        if (animate) {
+            binding.modeIndicator.animate().translationX(target)
+                .setDuration(260).setInterpolator(DecelerateInterpolator()).start()
+        } else {
+            binding.modeIndicator.animate().cancel()
+            binding.modeIndicator.translationX = target
+        }
+
+        // Tombol shutter mengecil, berganti ikon, lalu membesar lagi
+        val shutterRes = when {
+            recording -> R.drawable.ic_stop
+            mode == Mode.VIDEO -> R.drawable.ic_record
+            else -> R.drawable.ic_shutter
+        }
+        if (animate) {
+            binding.btnShutter.animate().cancel()
+            binding.btnShutter.animate().scaleX(0.6f).scaleY(0.6f).alpha(0.4f).setDuration(120)
+                .withEndAction {
+                    binding.btnShutter.setImageResource(shutterRes)
+                    binding.btnShutter.animate().scaleX(1f).scaleY(1f).alpha(1f)
+                        .setDuration(200).setInterpolator(DecelerateInterpolator()).start()
+                }.start()
+        } else {
+            binding.btnShutter.setImageResource(shutterRes)
+        }
+
         binding.btnSwitch.isEnabled = !recording
         binding.btnAspect.isEnabled = !recording
         binding.modePhoto.isEnabled = !recording
@@ -838,7 +868,7 @@ class MainActivity : AppCompatActivity() {
         }
         val ratio = w / h
         if (ratio !in 0.4f..2.5f) {
-            toast("Rasio harus di antara 0,4 dan 2,5")
+            toast("Rasio harus di antara 0.4 dan 2.5")
             return
         }
         applyAspect(AspectOption("${binding.customW.text}:${binding.customH.text}", ratio))
@@ -872,7 +902,7 @@ class MainActivity : AppCompatActivity() {
 
     // ---------- Autofokus ----------
 
-    /** Sentuh layar: fokus dan exposure di titik itu, plus titik fokus untuk bokeh. */
+    /** Sentuh layar: fokus dan exposure di titik itu. */
     private fun focusAt(x: Float, y: Float) {
         val fit = renderer.lastFit
         val glHeight = binding.glPreview.height
@@ -881,7 +911,6 @@ class MainActivity : AppCompatActivity() {
         val v = (y - top) / fit[3]
         if (u !in 0f..1f || v !in 0f..1f) return
 
-        renderer.setFocus(u, v)
         binding.glPreview.requestRender()
         showFocusRing(x, y)
         val (sx, sy) = contentToSensor(u, v)
@@ -969,14 +998,91 @@ class MainActivity : AppCompatActivity() {
                 addTarget(reader.surface)
                 set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
                 set(CaptureRequest.FLASH_MODE, flashMode())
-                // Noise reduction & edge kualitas tinggi untuk foto (hanya bila didukung perangkat)
-                if (supportsHqNr) set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY)
-                if (supportsHqEdge) set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_HIGH_QUALITY)
                 applyZoomTo(this, zoomRatio)
             }
             session.capture(request.build(), null, bgHandler)
         } catch (e: Exception) {
             toast("Gagal mengambil foto")
+        }
+    }
+
+    private fun processImage(image: Image) {
+        val buffer = image.planes[0].buffer
+        val bytes = ByteArray(buffer.remaining()).also { buffer.get(it) }
+        image.close()
+
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return
+        val oriented = applyOrientation(decoded)
+        decoded.recycle()
+
+        // Crop ke rasio pilihan (tengah), karena stream kamera memakai rasio sensor dasar
+        val cropped = cropToAspect(oriented, renderer.photoAspect())
+        val mutable = cropped.copy(Bitmap.Config.ARGB_8888, true)
+        if (cropped !== oriented) cropped.recycle()
+        oriented.recycle()
+
+        // Filter warna dan penajaman zoom diproses di C++ (native), urutannya sama dengan preview & video
+        NativeFilter.processStill(
+            mutable,
+            renderer.filterMode,
+            1.0f,
+            // Penajaman foto dibuat lebih ringan agar noise tidak ikut menonjol
+            CameraRenderer.zoomSharpen(renderer.zoom) * 0.5f
+        )
+
+        val uri = saveBitmap(mutable)
+        mutable.recycle()
+        if (uri != null) runOnUiThread { loadMedia() }
+    }
+
+    private fun applyOrientation(src: Bitmap): Bitmap {
+        val matrix = Matrix().apply {
+            postRotate(
+                CameraRenderer.totalRotation(sensorOrientation, renderer.displayDegrees, isFrontCamera).toFloat()
+            )
+            if (isFrontCamera) postScale(-1f, 1f)
+        }
+        return Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
+    }
+
+    /** Crop tengah ke rasio tujuan. Mengembalikan sumber bila rasionya sudah sama. */
+    private fun cropToAspect(src: Bitmap, aspect: Float): Bitmap {
+        val w = src.width
+        val h = src.height
+        val srcAspect = w.toFloat() / h
+        if (abs(srcAspect - aspect) < 0.002f) return src
+        return if (srcAspect > aspect) {
+            val nw = (h * aspect).roundToInt().coerceIn(1, w)
+            Bitmap.createBitmap(src, (w - nw) / 2, 0, nw, h)
+        } else {
+            val nh = (w / aspect).roundToInt().coerceIn(1, h)
+            Bitmap.createBitmap(src, 0, (h - nh) / 2, w, nh)
+        }
+    }
+
+    private fun saveBitmap(bitmap: Bitmap): Uri? {
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, "SallyCam_${System.currentTimeMillis()}.jpg")
+            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/SallyCam")
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+        val resolver = contentResolver
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+
+        return try {
+            resolver.openOutputStream(uri)?.use { out ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
+            }
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            toast("Tersimpan di Pictures/SallyCam")
+            uri
+        } catch (e: Exception) {
+            resolver.delete(uri, null, null)
+            toast("Gagal menyimpan foto")
+            null
         }
     }
 
@@ -989,10 +1095,9 @@ class MainActivity : AppCompatActivity() {
     /** Ukuran video: sisi pendek 1080, arah mengikuti orientasi konten. */
     private fun videoSize(): Pair<Int, Int> {
         val ratio = aspectOption.ratio
-        val short = if (upscaleOn) 2160 else 1080
-        var long = (short * ratio).roundToInt()
+        var long = (1080 * ratio).roundToInt()
         if (long % 2 != 0) long += 1
-        return if (renderer.isContentPortrait()) short to long else long to short
+        return if (renderer.isContentPortrait()) 1080 to long else long to 1080
     }
 
     private fun startVideo() {
@@ -1003,22 +1108,9 @@ class MainActivity : AppCompatActivity() {
         val withAudio = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
 
-        var (vw, vh) = videoSize()
-        var rec = VideoRecorder(this)
-        var surface = rec.prepare(vw, vh, withAudio, bitrateFor(vw, vh))
-        if (surface == null && upscaleOn) {
-            // Perangkat tidak sanggup 4K: kembali ke 1080p
-            rec.cancel()
-            upscaleOn = false
-            binding.btnUpscale.alpha = 0.5f
-            toast("4K tidak didukung di perangkat ini, memakai 1080p")
-            val size = videoSize()
-            vw = size.first
-            vh = size.second
-            rec = VideoRecorder(this)
-            surface = rec.prepare(vw, vh, withAudio, bitrateFor(vw, vh))
-        }
-        val recSurface = surface
+        val (vw, vh) = videoSize()
+        val rec = VideoRecorder(this)
+        val recSurface = rec.prepare(vw, vh, withAudio, 12_000_000)
         if (recSurface == null) {
             showMessage("Gagal menyiapkan perekam", "Periksa ruang penyimpanan dan coba lagi.")
             return
@@ -1035,21 +1127,16 @@ class MainActivity : AppCompatActivity() {
         recordStartMs = SystemClock.elapsedRealtime()
         binding.recordTimer.visibility = View.VISIBLE
         binding.recordTimer.post(timerTick)
-        updateModeUi()
+        updateModeUi(animate = false)
 
-        val w = vw
-        val h = vh
         // Encoder dipasang setelah MediaRecorder berjalan. Jika gagal, rekaman dihentikan dan error ditampilkan.
         binding.glPreview.queueEvent {
-            val err = renderer.startEncoder(recSurface, w, h)
+            val err = renderer.startEncoder(recSurface, vw, vh)
             if (err != null) {
                 runOnUiThread { if (recording) stopVideo() }
             }
         }
     }
-
-    /** Bitrate: 4K butuh lebih besar dari 1080p. */
-    private fun bitrateFor(w: Int, h: Int): Int = if (min(w, h) >= 2160) 40_000_000 else 12_000_000
 
     private fun stopVideo() {
         val latch = CountDownLatch(1)
@@ -1062,23 +1149,22 @@ class MainActivity : AppCompatActivity() {
         val encErr = renderer.encoderError
         val rec = videoRecorder
         val recErr = if (rec == null) "Perekam tidak aktif" else rec.stop()
-        val savedUri = rec?.savedUri
         videoRecorder = null
         recording = false
         binding.recordTimer.removeCallbacks(timerTick)
         binding.recordTimer.visibility = View.GONE
-        updateModeUi()
+        updateModeUi(animate = false)
 
         val reason = encErr ?: recErr
         if (reason == null) {
             toast("Video tersimpan di Movies/SallyCam")
-            if (savedUri != null) updateThumbnail(savedUri, isVideo = true)
+            loadMedia()
         } else {
             showMessage("Video gagal disimpan", reason)
         }
     }
 
-    // ---------- Thumbnail & viewer ----------
+    // ---------- Hasil di folder SallyCam & viewer ----------
 
     private fun loadThumb(uri: Uri, size: Int): Bitmap? =
         try {
@@ -1087,10 +1173,10 @@ class MainActivity : AppCompatActivity() {
             null
         }
 
-    /** Cari foto/video SallyCam terbaru untuk thumbnail awal. */
-    private fun refreshLatestMedia() {
+    /** Ambil semua foto & video SallyCam, terbaru di depan. */
+    private fun loadMedia() {
         ioExecutor.execute {
-            var best: Triple<Long, Uri, Boolean>? = null
+            val items = mutableListOf<MediaItem>()
             val sources = listOf(
                 MediaStore.Images.Media.EXTERNAL_CONTENT_URI to false,
                 MediaStore.Video.Media.EXTERNAL_CONTENT_URI to true
@@ -1102,145 +1188,234 @@ class MainActivity : AppCompatActivity() {
                         arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DATE_ADDED),
                         "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
                         arrayOf("%SallyCam%"),
-                        "${MediaStore.MediaColumns.DATE_ADDED} DESC"
+                        null
                     )?.use { c ->
-                        if (c.moveToFirst()) {
-                            val uri = ContentUris.withAppendedId(collection, c.getLong(0))
-                            val date = c.getLong(1)
-                            if (best == null || date > best!!.first) best = Triple(date, uri, isVideo)
+                        while (c.moveToNext()) {
+                            items.add(
+                                MediaItem(ContentUris.withAppendedId(collection, c.getLong(0)), isVideo, c.getLong(1))
+                            )
                         }
                     }
                 } catch (e: Exception) {
-                    // abaikan sumber yang gagal
+                    Log.w(LOG_TAG, "Query media gagal", e)
                 }
             }
-            val found = best ?: return@execute
-            val bmp = loadThumb(found.second, 256)
-            runOnUiThread { setLastMedia(found.second, found.third, bmp) }
+            items.sortByDescending { it.dateAdded }
+            runOnUiThread {
+                mediaItems = items
+                viewerAdapter.notifyDataSetChanged()
+                refreshThumb()
+            }
         }
     }
 
-    /** Perbarui thumbnail setelah foto/video baru disimpan. */
-    private fun updateThumbnail(uri: Uri, isVideo: Boolean) {
+    /** Thumbnail di kanan bawah menampilkan hasil terbaru. */
+    private fun refreshThumb() {
+        val first = mediaItems.firstOrNull()
+        if (first == null) {
+            binding.btnThumb.setImageDrawable(null)
+            return
+        }
         ioExecutor.execute {
-            val bmp = loadThumb(uri, 256)
-            runOnUiThread { setLastMedia(uri, isVideo, bmp) }
+            val bmp = loadThumb(first.uri, 256)
+            runOnUiThread {
+                if (bmp != null && mediaItems.firstOrNull()?.uri == first.uri) {
+                    binding.btnThumb.setImageBitmap(bmp)
+                }
+            }
         }
     }
 
-    private fun setLastMedia(uri: Uri, isVideo: Boolean, bmp: Bitmap?) {
-        lastMediaUri = uri
-        lastMediaIsVideo = isVideo
-        if (bmp != null) binding.btnThumb.setImageBitmap(bmp)
+    private fun openViewer(index: Int) {
+        if (mediaItems.isEmpty()) {
+            toast("Belum ada hasil")
+            return
+        }
+        viewerPos = index
+        binding.viewerPager.setCurrentItem(index, false)
+        binding.viewer.alpha = 0f
+        binding.viewer.visibility = View.VISIBLE
+        binding.viewer.animate().alpha(1f).setDuration(220).start()
+        binding.viewerPager.post {
+            viewerAdapter.live.forEach { it.select(it.position == index) }
+        }
     }
 
-    /** Viewer terbuka dari posisi thumbnail: bergeser ke tengah sambil membesar. */
-    private fun openViewer() {
-        try {
-            val uri = lastMediaUri ?: run {
-                toast("Belum ada hasil")
-                return
+    private fun closeViewer() {
+        if (binding.viewer.visibility != View.VISIBLE) return
+        viewerAdapter.live.forEach { it.select(false) }
+        binding.viewer.animate().alpha(0f).setDuration(200).withEndAction {
+            binding.viewer.visibility = View.GONE
+        }.start()
+    }
+
+    /** Adapter halaman viewer: satu halaman per hasil. */
+    private inner class MediaAdapter : RecyclerView.Adapter<MediaHolder>() {
+        val live = HashSet<MediaHolder>()
+
+        override fun getItemCount(): Int = mediaItems.size
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): MediaHolder =
+            MediaHolder(LayoutInflater.from(parent.context).inflate(R.layout.item_media, parent, false))
+
+        override fun onBindViewHolder(holder: MediaHolder, position: Int) {
+            holder.bind(mediaItems[position], position)
+            live.add(holder)
+        }
+
+        override fun onViewRecycled(holder: MediaHolder) {
+            holder.release()
+            live.remove(holder)
+        }
+    }
+
+    /** Satu halaman: foto (gambar) atau video dengan tombol putar di tengah dan slider durasi. */
+    private inner class MediaHolder(view: View) : RecyclerView.ViewHolder(view) {
+        private val img: ImageView = view.findViewById(R.id.imgPhoto)
+        private val video: VideoView = view.findViewById(R.id.videoView)
+        private val play: ImageButton = view.findViewById(R.id.btnPlayPause)
+        private val controls: View = view.findViewById(R.id.videoControls)
+        private val seek: SeekBar = view.findViewById(R.id.seekBar)
+        private val time: TextView = view.findViewById(R.id.timeText)
+        private val ui = Handler(Looper.getMainLooper())
+
+        private var boundUri: Uri? = null
+        private var isVideo = false
+        private var prepared = false
+        private var wantPlay = false
+
+        var position = -1
+            private set
+
+        private val tick = object : Runnable {
+            override fun run() {
+                if (video.isPlaying) {
+                    seek.progress = video.currentPosition
+                    updateTime()
+                    ui.postDelayed(this, 200)
+                }
             }
-            val thumb = binding.btnThumb
-            val vw = binding.root.width.toFloat()
-            val vh = binding.root.height.toFloat()
-            if (vw <= 0f || vh <= 0f || thumb.width <= 0) {
-                toast("Layar belum siap, coba lagi")
-                return
+        }
+
+        init {
+            video.setOnPreparedListener { mp ->
+                prepared = true
+                seek.max = mp.duration.coerceAtLeast(1)
+                updateTime()
+                if (wantPlay) startPlayback()
             }
-            val img = binding.viewerImage
-            val (thumbCx, thumbCy) = thumbCenterInRoot()
-            val scale = thumb.width.toFloat() / vw
+            video.setOnCompletionListener {
+                ui.removeCallbacks(tick)
+                seek.progress = seek.max
+                wantPlay = false
+                play.setImageResource(R.drawable.ic_play)
+                updateTime()
+            }
+            play.setOnClickListener {
+                if (video.isPlaying) {
+                    pauseVideo()
+                } else {
+                    wantPlay = true
+                    if (prepared) startPlayback()
+                }
+            }
+            seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar, progress: Int, fromUser: Boolean) {
+                    if (fromUser && prepared) {
+                        video.seekTo(progress)
+                        updateTime()
+                    }
+                }
 
-            thumb.drawable?.let { img.setImageDrawable(it) }
-            img.visibility = View.VISIBLE
-            binding.viewerVideo.visibility = View.GONE
-            img.translationX = thumbCx - vw / 2f
-            img.translationY = thumbCy - vh / 2f
-            img.scaleX = scale
-            img.scaleY = scale
+                override fun onStartTrackingTouch(sb: SeekBar) {
+                    ui.removeCallbacks(tick)
+                }
 
-            binding.viewer.alpha = 0f
-            binding.viewer.visibility = View.VISIBLE
-            binding.viewer.animate().alpha(1f).setDuration(260).start()
-            img.animate()
-                .translationX(0f).translationY(0f).scaleX(1f).scaleY(1f)
-                .setDuration(340)
-                .setInterpolator(DecelerateInterpolator())
-                .withEndAction { if (lastMediaIsVideo) showVideo(uri) }
-                .start()
+                override fun onStopTrackingTouch(sb: SeekBar) {
+                    if (video.isPlaying) ui.post(tick)
+                }
+            })
+        }
 
-            ioExecutor.execute {
-                val big = loadThumb(uri, 1440)
-                runOnUiThread {
-                    if (big != null && binding.viewer.visibility == View.VISIBLE && !lastMediaIsVideo) {
-                        img.setImageBitmap(big)
+        fun bind(item: MediaItem, pos: Int) {
+            release()
+            position = pos
+            boundUri = item.uri
+            isVideo = item.isVideo
+            // Video di halaman yang sedang dibuka langsung diputar begitu siap
+            wantPlay = isVideo && pos == viewerPos && binding.viewer.visibility == View.VISIBLE
+
+            if (isVideo) {
+                img.visibility = View.GONE
+                video.visibility = View.VISIBLE
+                play.visibility = View.VISIBLE
+                controls.visibility = View.VISIBLE
+                play.setImageResource(R.drawable.ic_play)
+                video.setVideoURI(item.uri)
+                updateTime()
+            } else {
+                video.visibility = View.GONE
+                play.visibility = View.GONE
+                controls.visibility = View.GONE
+                img.visibility = View.VISIBLE
+                val uri = item.uri
+                ioExecutor.execute {
+                    val bmp = loadThumb(uri, 1440)
+                    runOnUiThread {
+                        if (boundUri == uri && bmp != null) img.setImageBitmap(bmp)
                     }
                 }
             }
-        } catch (e: Exception) {
-            Log.e("SallyCam", "openViewer gagal", e)
-            toast("Gagal membuka preview")
+        }
+
+        /** Dipanggil saat halaman ini jadi halaman aktif (putar) atau tidak (jeda). */
+        fun select(selected: Boolean) {
+            if (selected && isVideo) {
+                wantPlay = true
+                if (prepared) startPlayback()
+            } else {
+                pauseVideo()
+            }
+        }
+
+        fun release() {
+            ui.removeCallbacks(tick)
+            if (isVideo) video.stopPlayback()
+            prepared = false
+            wantPlay = false
+            isVideo = false
+            seek.progress = 0
+            boundUri = null
+            img.setImageDrawable(null)
+        }
+
+        private fun startPlayback() {
+            video.start()
+            play.setImageResource(R.drawable.ic_pause)
+            ui.removeCallbacks(tick)
+            ui.post(tick)
+        }
+
+        private fun pauseVideo() {
+            wantPlay = false
+            if (video.isPlaying) video.pause()
+            ui.removeCallbacks(tick)
+            play.setImageResource(R.drawable.ic_play)
+        }
+
+        private fun updateTime() {
+            time.text = "${fmtMs(video.currentPosition)} / ${fmtMs(video.duration.coerceAtLeast(0))}"
         }
     }
 
-    private fun showVideo(uri: Uri) {
-        if (binding.viewer.visibility != View.VISIBLE) return
-        binding.viewerImage.visibility = View.GONE
-        binding.viewerVideo.visibility = View.VISIBLE
-        binding.viewerVideo.setVideoURI(uri)
-        binding.viewerVideo.setOnPreparedListener { mp ->
-            mp.isLooping = true
-            binding.viewerVideo.start()
-        }
+    // ---------- Util ----------
+
+    private fun fmtMs(ms: Int): String {
+        val s = ms / 1000
+        return String.format(Locale.US, "%02d:%02d", s / 60, s % 60)
     }
 
-    /** Viewer mengecil kembali ke thumbnail lalu tertutup. */
-    private fun closeViewer() {
-        if (binding.viewer.visibility != View.VISIBLE) return
-        try {
-            binding.viewerVideo.stopPlayback()
-            binding.viewerVideo.visibility = View.GONE
-            val img = binding.viewerImage
-            img.visibility = View.VISIBLE
-            binding.btnThumb.drawable?.let { img.setImageDrawable(it) }
-
-            val vw = binding.root.width.toFloat()
-            val vh = binding.root.height.toFloat()
-            val (cx, cy) = thumbCenterInRoot()
-            val scale = if (binding.btnThumb.width > 0 && vw > 0f) binding.btnThumb.width / vw else 0.2f
-            img.animate()
-                .translationX(cx - vw / 2f).translationY(cy - vh / 2f)
-                .scaleX(scale).scaleY(scale)
-                .setDuration(280)
-                .setInterpolator(DecelerateInterpolator())
-                .start()
-            binding.viewer.animate().alpha(0f).setDuration(280).withEndAction {
-                binding.viewer.visibility = View.GONE
-                img.translationX = 0f
-                img.translationY = 0f
-                img.scaleX = 1f
-                img.scaleY = 1f
-            }.start()
-        } catch (e: Exception) {
-            Log.e("SallyCam", "closeViewer gagal", e)
-            binding.viewer.visibility = View.GONE
-        }
-    }
-
-    /** Pusat thumbnail dalam koordinat root (sama dengan koordinat viewer). */
-    private fun thumbCenterInRoot(): Pair<Float, Float> {
-        val rootLoc = IntArray(2)
-        binding.root.getLocationInWindow(rootLoc)
-        val tLoc = IntArray(2)
-        binding.btnThumb.getLocationInWindow(tLoc)
-        val cx = (tLoc[0] - rootLoc[0]) + binding.btnThumb.width / 2f
-        val cy = (tLoc[1] - rootLoc[1]) + binding.btnThumb.height / 2f
-        return cx to cy
-    }
-
-    // ---------- Blur toolbar & overlay ----------
-
+    /** Hitung ulang area blur toolbar & dialog untuk renderer. */
     private fun updateBlurRegions() {
         val glLoc = IntArray(2)
         binding.glPreview.getLocationInWindow(glLoc)
@@ -1288,107 +1463,6 @@ class MainActivity : AppCompatActivity() {
 
         renderer.regions = out
         binding.glPreview.requestRender()
-    }
-
-    // ---------- Pemrosesan foto ----------
-
-    private fun oisMode(): Int =
-        if (renderer.stabEnabled) CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
-        else CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF
-
-    /** Crop tengah ke rasio tujuan. Mengembalikan sumber bila rasionya sudah sama. */
-    private fun cropToAspect(src: Bitmap, aspect: Float): Bitmap {
-        val w = src.width
-        val h = src.height
-        val srcAspect = w.toFloat() / h
-        if (abs(srcAspect - aspect) < 0.002f) return src
-        return if (srcAspect > aspect) {
-            val nw = (h * aspect).roundToInt().coerceIn(1, w)
-            Bitmap.createBitmap(src, (w - nw) / 2, 0, nw, h)
-        } else {
-            val nh = (w / aspect).roundToInt().coerceIn(1, h)
-            Bitmap.createBitmap(src, 0, (h - nh) / 2, w, nh)
-        }
-    }
-
-    /** Simpan kemampuan OIS dan noise reduction kamera ini. */
-    private fun readCameraCapabilities(chars: CameraCharacteristics) {
-        supportsOis = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
-            ?.contains(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON) == true
-        supportsHqNr = chars.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)
-            ?.contains(CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY) == true
-        supportsHqEdge = chars.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES)
-            ?.contains(CaptureRequest.EDGE_MODE_HIGH_QUALITY) == true
-        renderer.hasOis = supportsOis
-    }
-
-    private fun processImage(image: Image) {
-        val buffer = image.planes[0].buffer
-        val bytes = ByteArray(buffer.remaining()).also { buffer.get(it) }
-        image.close()
-
-        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return
-        val oriented = applyOrientation(decoded)
-        decoded.recycle()
-
-        // Crop ke rasio pilihan (tengah), karena stream kamera memakai rasio sensor dasar
-        val cropped = cropToAspect(oriented, renderer.photoAspect())
-        val mutable = cropped.copy(Bitmap.Config.ARGB_8888, true)
-        if (cropped !== oriented) cropped.recycle()
-        oriented.recycle()
-
-        // Filter, bokeh, dan penajaman zoom diproses di C++ (native), urutannya sama dengan preview & video
-        val focus = renderer.photoFocus()
-        NativeFilter.processStill(
-            mutable,
-            renderer.filterMode,
-            1.0f,
-            renderer.bokehEnabled,
-            focus[0],
-            focus[1],
-            // Penajaman foto dibuat lebih ringan agar noise tidak ikut menonjol
-            CameraRenderer.zoomSharpen(renderer.zoom) * 0.5f
-        )
-
-        val uri = saveBitmap(mutable)
-        mutable.recycle()
-        if (uri != null) runOnUiThread { updateThumbnail(uri, isVideo = false) }
-    }
-
-    private fun applyOrientation(src: Bitmap): Bitmap {
-        val matrix = Matrix().apply {
-            postRotate(
-                CameraRenderer.totalRotation(sensorOrientation, renderer.displayDegrees, isFrontCamera).toFloat()
-            )
-            if (isFrontCamera) postScale(-1f, 1f)
-        }
-        return Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
-    }
-
-    private fun saveBitmap(bitmap: Bitmap): Uri? {
-        val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, "SallyCam_${System.currentTimeMillis()}.jpg")
-            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/SallyCam")
-            put(MediaStore.Images.Media.IS_PENDING, 1)
-        }
-        val resolver = contentResolver
-        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
-
-        return try {
-            resolver.openOutputStream(uri)?.use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
-            }
-            values.clear()
-            values.put(MediaStore.Images.Media.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-            toast("Tersimpan di Pictures/SallyCam")
-            uri
-        } catch (e: Exception) {
-            resolver.delete(uri, null, null)
-            toast("Gagal menyimpan foto")
-            null
-        }
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()

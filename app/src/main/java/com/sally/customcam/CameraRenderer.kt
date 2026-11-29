@@ -11,31 +11,26 @@ import android.opengl.GLES20.*
 import android.opengl.GLSurfaceView
 import android.util.Log
 import android.view.Surface
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import com.sally.blurkit.BlurRegion
 import com.sally.blurkit.GlUtil
 import com.sally.blurkit.RealtimeBlur
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.abs
-import kotlin.math.atan
 import kotlin.math.cos
 import kotlin.math.exp
-import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sin
-import kotlin.math.tan
 
 private const val TAG = "SallyCam"
 
 /**
  * Renderer preview & perekaman:
- *  - Frame kamera (OES) difilter realtime di GLSL.
- *  - Efek bokeh realtime (blur radial dari titik fokus), bisa dimatikan.
- *  - Preview di-letterbox sesuai rasio dan digeser sedikit ke atas.
- *  - Saat merekam, hasil yang sama juga dikirim ke Surface encoder (MediaRecorder)
- *    lewat EGL window surface kedua pada konteks GL yang sama.
+ *  - Frame kamera difilter realtime di GLSL.
+ *  - Rasio tampilan dianimasikan dan buffer kamera di-crop ke rasio itu (tanpa buka ulang kamera).
+ *  - Zoom digital mendapat penajaman supaya hasil tidak terlalu burik.
+ *  - Toolbar diberi efek blur kaca (blurkit).
+ *  - Saat merekam, frame yang sama dikirim ke Surface encoder (MediaRecorder) lewat EGL surface kedua.
  *
  * Catatan rotasi: SurfaceTexture.getTransformMatrix() sudah memuat rotasi sensor,
  * jadi shader hanya menambahkan koreksi rotasi layar (displayDegrees).
@@ -49,51 +44,29 @@ class CameraRenderer(
     @Volatile var filterMode: Int = 0
     @Volatile var regions: List<BlurRegion> = emptyList()
     @Volatile var displayDegrees: Int = 0
+
     /** Error encoder terakhir (null = tidak ada). */
     @Volatile var encoderError: String? = null
         private set
-    @Volatile var bokehEnabled: Boolean = false
 
-    /** Stabilizer (giroskop). Berlaku untuk preview dan video yang direkam. */
-    @Volatile var stabilizer: Stabilizer? = null
-    @Volatile var stabEnabled: Boolean = false
-    /** Zoom digital saat ini (1 = tanpa zoom). Dipakai untuk penajaman dan sudut pandang stabilizer. */
+    /** Zoom digital saat ini (1 = tanpa zoom). */
     @Volatile var zoom: Float = 1f
-    /** Sudut pandang sensor (rad) dari karakteristik kamera; nilai awal bila tidak tersedia. */
-    @Volatile var fovSensorW: Float = 1.2f
-    @Volatile var fovSensorH: Float = 0.9f
-    /** Rasio tujuan (landscape, w/h) dari pilihan pengguna. Berubah halus, tanpa membuka ulang kamera. */
-    @Volatile var targetAspect: Float = 4f / 3f
-    /** Apakah perangkat punya OIS (stabilisasi optik) di kamera ini. */
-    @Volatile var hasOis: Boolean = false
-    private val stabRot = floatArrayOf(1f, 0f, 0f, 1f)
-    private val stabOffset = floatArrayOf(0f, 0f)
-    private var frameStabScale = 1f
-    private var lastStabNs = 0L
-    // Animasi rasio dan crop buffer kamera ke rasio tampilan
-    private var curAspect = 0f
-    private var lastAspectNs = 0L
-    private var cropX = 1f
-    private var cropY = 1f
 
-    /** Kecerahan keseluruhan, dipakai untuk transisi ganti lensa (0 = hitam, 1 = normal). */
+    /** Rasio tujuan (landscape, w/h) dari pilihan pengguna. */
+    @Volatile var targetAspect: Float = 4f / 3f
+
+    /** Kecerahan keseluruhan, dipakai untuk transisi. */
     @Volatile var fade: Float = 1f
 
     /** Dipanggil sekali pada frame kamera pertama setelah [awaitFrame]. Dipanggil dari thread listener. */
     @Volatile var onFirstFrame: (() -> Unit)? = null
     @Volatile private var framePending = false
-    @Volatile private var sampleFocus = true
-    private val focusColor = floatArrayOf(0.5f, 0.5f, 0.5f)
 
     /** Geser preview ke atas, fraksi dari tinggi view. */
     @Volatile var previewShift: Float = 0.05f
 
-    /** Area (x, y, w, h) preview dalam pixel GL, dipakai untuk memetakan sentuhan. */
+    /** Area preview (x, y, w, h) dalam pixel GL, dipakai untuk memetakan sentuhan. */
     @Volatile var lastFit: IntArray = intArrayOf(0, 0, 1, 1)
-
-    /** Titik fokus untuk bokeh, koordinat konten 0..1 (y ke atas). */
-    @Volatile private var focusX = 0.5f
-    @Volatile private var focusY = 0.5f
 
     @Volatile private var bufW = 1280
     @Volatile private var bufH = 720
@@ -105,9 +78,8 @@ class CameraRenderer(
         private set
 
     private var blurPreview = RealtimeBlur()
-    private var blurVideo: RealtimeBlur? = null
     private var camShader: GlUtil.Shader? = null
-    private var bokehShader: GlUtil.Shader? = null
+    private var presentShader: GlUtil.Shader? = null
     private var oesTex = 0
     private var surfaceTexture: SurfaceTexture? = null
     private var sceneTarget: GlUtil.RenderTarget? = null
@@ -118,6 +90,12 @@ class CameraRenderer(
     private var viewH = 0
     private val stMatrix = FloatArray(16)
     private val rotMatrix = floatArrayOf(1f, 0f, 0f, 1f)
+
+    // Animasi rasio: rasio tampilan mengejar target, buffer kamera di-crop ke rasio itu
+    private var curAspect = 0f
+    private var lastAspectNs = 0L
+    private var cropX = 1f
+    private var cropY = 1f
 
     private var eglDisplay: EGLDisplay? = null
     private var eglContext: EGLContext? = null
@@ -139,15 +117,8 @@ class CameraRenderer(
         return total == 90 || total == 270
     }
 
-    /** Pemetaan titik fokus dari sentuhan (koordinat konten, y ke atas). */
-    fun setFocus(u: Float, vTopDown: Float) {
-        focusX = u
-        focusY = 1f - vTopDown
-        sampleFocus = true
-    }
-
-    /** Titik fokus untuk foto: (u, v) dengan v dari atas, koordinat 0..1. */
-    fun photoFocus(): FloatArray = floatArrayOf(focusX, 1f - focusY)
+    /** Rasio foto (sudah berorientasi) untuk crop di MainActivity. */
+    fun photoAspect(): Float = displayTargetAspect()
 
     /** Tandai bahwa frame kamera berikutnya adalah frame pertama setelah kamera dibuka ulang. */
     fun awaitFrame() {
@@ -157,12 +128,11 @@ class CameraRenderer(
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         // Konteks GL baru: semua objek GL lama sudah tidak valid
         blurPreview = RealtimeBlur().also { it.init() }
-        blurVideo = null
         videoTarget = null
         encSurface = null
         encoding = false
         camShader = GlUtil.Shader(VS_CAMERA, FS_CAMERA)
-        bokehShader = GlUtil.Shader(VS_PASS, FS_BOKEH)
+        presentShader = GlUtil.Shader(VS_PASS, FS_PRESENT)
         oesTex = GlUtil.createOesTexture()
         sceneTarget = null
 
@@ -205,24 +175,18 @@ class CameraRenderer(
 
         st.updateTexImage()
         st.getTransformMatrix(stMatrix)
-        // Stabilisasi dan rasio dihitung sekali di sini; preview dan encoder memakai hasil yang sama
-        updateStab()
         updateAspect()
 
-        // 1) Preview: kamera -> scene (stabilisasi + penajaman zoom), lalu tampil dengan bokeh + blur toolbar
+        // Preview: kamera -> scene, lalu tampil ke layar dengan blur toolbar
         val fit = fitRect(viewW, viewH, previewShift)
         lastFit = fit
         target.bind()
         glClear(GL_COLOR_BUFFER_BIT)
         glViewport(fit[0], fit[1], fit[2], fit[3])
-        drawCamera(shader, frameStabScale, stabRot, stabOffset, zoomSharpen(zoom))
-        if (sampleFocus) {
-            sampleFocusColor(fit)
-            sampleFocus = false
-        }
-        presentToScreen(target.texture, blurPreview, viewW, viewH, fit, regions)
+        drawCamera(shader, zoomSharpen(zoom))
+        presentToScreen(target.texture, viewW, viewH, regions)
 
-        // 2) Rekam: kirim frame yang sama ke encoder
+        // Rekam: kirim frame yang sama ke encoder
         if (encoding) drawEncoderFrame(shader)
     }
 
@@ -253,11 +217,6 @@ class CameraRenderer(
         videoH = h
         videoTarget?.release()
         videoTarget = GlUtil.RenderTarget(w, h)
-        blurVideo?.release()
-        blurVideo = RealtimeBlur().also {
-            it.init()
-            it.setSize(w, h)
-        }
         encoding = true
         Log.i(TAG, "Encoder mulai ${w}x${h}")
         return null
@@ -267,14 +226,11 @@ class CameraRenderer(
     fun stopEncoder() {
         encoding = false
         val display = eglDisplay ?: return
-        val ctx = eglContext
         restorePreview()
         encSurface?.let { EGL14.eglDestroySurface(display, it) }
         encSurface = null
         videoTarget?.release()
         videoTarget = null
-        blurVideo?.release()
-        blurVideo = null
         Log.i(TAG, "Encoder berhenti")
     }
 
@@ -283,23 +239,22 @@ class CameraRenderer(
         val ctx = eglContext ?: return
         val enc = encSurface ?: return
         val vt = videoTarget ?: return
-        val vb = blurVideo ?: return
 
         val fit = fitRect(videoW, videoH, 0f)
         vt.bind()
         glClear(GL_COLOR_BUFFER_BIT)
         glViewport(fit[0], fit[1], fit[2], fit[3])
-        // Upscale (resolusi video lebih besar dari sumber) dan zoom diberi penajaman
-        val upscale = if (max(videoW, videoH) > max(bufW, bufH)) 0.5f else 0f
-        val sharpen = max(upscale, zoomSharpen(zoom))
-        drawCamera(shader, frameStabScale, stabRot, stabOffset, sharpen)
+        drawCamera(shader, zoomSharpen(zoom))
 
         if (!EGL14.eglMakeCurrent(display, enc, enc, ctx)) {
             reportError("eglMakeCurrent ke encoder gagal (0x${hex(EGL14.eglGetError())})")
             restorePreview()
             return
         }
-        presentToScreen(vt.texture, vb, videoW, videoH, fit, emptyList())
+        glBindFramebuffer(GL_FRAMEBUFFER, 0)
+        glViewport(0, 0, videoW, videoH)
+        glDisable(GL_BLEND)
+        drawPresent(vt.texture)
         EGLExt.eglPresentationTimeANDROID(display, enc, System.nanoTime())
         if (!EGL14.eglSwapBuffers(display, enc)) {
             reportError("eglSwapBuffers ke encoder gagal (0x${hex(EGL14.eglGetError())})")
@@ -340,16 +295,8 @@ class CameraRenderer(
 
     // ---------- Pipeline ----------
 
-    /**
-     * Gambar kamera ke scene. Viewport sudah diset pemanggil ke area konten.
-     */
-    private fun drawCamera(
-        shader: GlUtil.Shader,
-        stabScale: Float,
-        stabRotM: FloatArray,
-        stabOff: FloatArray,
-        sharpen: Float
-    ) {
+    /** Gambar kamera ke framebuffer aktif. Viewport sudah diset pemanggil ke area konten. */
+    private fun drawCamera(shader: GlUtil.Shader, sharpen: Float) {
         // Koreksi rotasi layar saja, karena ST sudah memuat rotasi sensor.
         // Kamera belakang: -displayDegrees, kamera depan: +displayDegrees.
         val theta = Math.toRadians((if (mirror) displayDegrees else -displayDegrees).toDouble())
@@ -368,9 +315,6 @@ class CameraRenderer(
         glUniform1f(shader.loc("uMirror"), if (mirror) 1f else 0f)
         glUniform1i(shader.loc("uMode"), filterMode)
         glUniform1i(shader.loc("uTexture"), 0)
-        glUniformMatrix2fv(shader.loc("uStabRot"), 1, false, stabRotM, 0)
-        glUniform2f(shader.loc("uStabOffset"), stabOff[0], stabOff[1])
-        glUniform1f(shader.loc("uStabScale"), stabScale)
         glUniform2f(shader.loc("uCrop"), cropX, cropY)
         glUniform2f(shader.loc("uTexel"), 1f / bufW, 1f / bufH)
         glUniform1f(shader.loc("uSharpen"), sharpen)
@@ -378,45 +322,33 @@ class CameraRenderer(
     }
 
     /**
-     * Hitung parameter stabilisasi untuk frame ini (sekali per render GL).
-     * Sudut koreksi dari giroskop diubah menjadi fraksi lebar/tinggi frame
-     * memakai sudut pandang efektif setelah zoom.
+     * Tampilkan scene ke framebuffer aktif, lalu blur toolbar di atasnya.
+     * Scene sudah memuat letterbox, jadi pemetaan koordinat langsung (identitas).
      */
-    private fun updateStab() {
-        val now = System.nanoTime()
-        val dt = if (lastStabNs == 0L) 1f / 30f else ((now - lastStabNs) * 1e-9f).coerceIn(0.001f, 0.1f)
-        lastStabNs = now
+    private fun presentToScreen(sceneTex: Int, w: Int, h: Int, regs: List<BlurRegion>) {
+        if (regs.isNotEmpty()) blurPreview.blurScene(sceneTex)
 
-        val s = stabilizer
-        // Dengan OIS, getaran sudah ditangani lensa; koreksi digital dimatikan kecuali DIGITAL_WITH_OIS
-        if (!stabEnabled || s == null || !s.available || (hasOis && !DIGITAL_WITH_OIS)) {
-            stabRot[0] = 1f; stabRot[1] = 0f; stabRot[2] = 0f; stabRot[3] = 1f
-            stabOffset[0] = 0f; stabOffset[1] = 0f
-            frameStabScale = 1f
-            return
-        }
+        glBindFramebuffer(GL_FRAMEBUFFER, 0)
+        glViewport(0, 0, w, h)
+        glDisable(GL_BLEND)
+        drawPresent(sceneTex)
 
-        val total = totalRotation(sensorOrientation, displayDegrees, mirror)
-        val rotated = total == 90 || total == 270
-        val z = max(1f, zoom)
-        // Saat konten diputar, lebar konten sesuai tinggi sensor
-        val fovX = effectiveFov(if (rotated) fovSensorH else fovSensorW, z)
-        val fovY = effectiveFov(if (rotated) fovSensorW else fovSensorH, z)
+        if (regs.isNotEmpty()) blurPreview.drawRegions(regs)
+    }
 
-        val c = s.correction(dt, displayDegrees, mirror) // [geser X, geser Y, roll] dalam radian
-        stabOffset[0] = (c[0] / fovX).coerceIn(-STAB_MAX, STAB_MAX)
-        stabOffset[1] = (c[1] / fovY).coerceIn(-STAB_MAX, STAB_MAX)
-        val cr = cos(c[2].toDouble()).toFloat()
-        val sr = sin(c[2].toDouble()).toFloat()
-        stabRot[0] = cr; stabRot[1] = sr; stabRot[2] = -sr; stabRot[3] = cr
-        frameStabScale = STAB_SCALE
+    /** Gambar tekstur ke viewport aktif dengan kecerahan [fade]. */
+    private fun drawPresent(tex: Int) {
+        val sh = presentShader ?: return
+        sh.use()
+        glActiveTexture(GL_TEXTURE0)
+        glBindTexture(GL_TEXTURE_2D, tex)
+        glUniform1i(sh.loc("uTex"), 0)
+        glUniform1f(sh.loc("uFade"), fade)
+        GlUtil.drawFullQuad(sh.aPosition, sh.aTexCoord)
     }
 
     /** Rasio tampilan tujuan, sudah memperhitungkan orientasi (potret = dibalik). */
     private fun displayTargetAspect(): Float = if (isContentPortrait()) 1f / targetAspect else targetAspect
-
-    /** Rasio foto (sudah berorientasi) untuk crop di MainActivity. */
-    fun photoAspect(): Float = displayTargetAspect()
 
     /** Rasio konten buffer kamera setelah rotasi layar. */
     private fun contentBufAspect(): Float {
@@ -450,77 +382,6 @@ class CameraRenderer(
             cropX = 1f
             cropY = contentBuf / curAspect
         }
-    }
-
-    /** Sudut pandang efektif setelah zoom digital: 2 * atan(tan(fov/2) / zoom). */
-    private fun effectiveFov(fov: Float, z: Float): Float = 2f * atan(tan(fov / 2f) / z)
-
-    /**
-     * Tampilkan scene ke framebuffer aktif: bokeh (jika aktif) lalu blur toolbar.
-     * Scene sudah memuat letterbox, jadi pemetaan koordinat langsung (identitas).
-     */
-    private fun presentToScreen(
-        sceneTex: Int,
-        blurObj: RealtimeBlur,
-        w: Int,
-        h: Int,
-        fit: IntArray,
-        regs: List<BlurRegion>
-    ) {
-        val needBlur = bokehEnabled || regs.isNotEmpty()
-        val blurTex = if (needBlur) blurObj.blurScene(sceneTex) else 0
-
-        glBindFramebuffer(GL_FRAMEBUFFER, 0)
-        glViewport(0, 0, w, h)
-        glDisable(GL_BLEND)
-
-        val useBokeh = bokehEnabled && blurTex != 0
-        drawBokeh(sceneTex, if (blurTex != 0) blurTex else sceneTex, w, h, fit, if (useBokeh) 1f else 0f)
-
-        if (regs.isNotEmpty()) blurObj.drawRegions(regs)
-    }
-
-    private fun drawBokeh(sceneTex: Int, blurTex: Int, w: Int, h: Int, fit: IntArray, strength: Float) {
-        val sh = bokehShader ?: return
-        sh.use()
-        glActiveTexture(GL_TEXTURE0)
-        glBindTexture(GL_TEXTURE_2D, sceneTex)
-        glActiveTexture(GL_TEXTURE1)
-        glBindTexture(GL_TEXTURE_2D, blurTex)
-        glUniform1i(sh.loc("uSharp"), 0)
-        glUniform1i(sh.loc("uBlur"), 1)
-        // Fokus dalam koordinat tekstur scene
-        glUniform2f(
-            sh.loc("uFocus"),
-            (fit[0] + focusX * fit[2]) / w,
-            (fit[1] + focusY * fit[3]) / h
-        )
-        // Skala agar jarak dihitung dalam satuan tinggi konten
-        glUniform2f(sh.loc("uScale"), w.toFloat() / fit[3], h.toFloat() / fit[3])
-        glUniform1f(sh.loc("uStrength"), strength)
-        glUniform3f(sh.loc("uFocusColor"), focusColor[0], focusColor[1], focusColor[2])
-        glUniform1f(sh.loc("uFade"), fade)
-        GlUtil.drawFullQuad(sh.aPosition, sh.aTexCoord)
-        glActiveTexture(GL_TEXTURE0)
-    }
-
-    /** Baca warna scene di sekitar titik fokus (9x9 piksel). Harus dipanggil saat scene FBO aktif. */
-    private fun sampleFocusColor(fit: IntArray) {
-        val px = (fit[0] + focusX * fit[2]).roundToInt().coerceIn(4, viewW - 5)
-        val py = (fit[1] + focusY * fit[3]).roundToInt().coerceIn(4, viewH - 5)
-        val buf = ByteBuffer.allocateDirect(9 * 9 * 4).order(ByteOrder.nativeOrder())
-        glReadPixels(px - 4, py - 4, 9, 9, GL_RGBA, GL_UNSIGNED_BYTE, buf)
-        var r = 0L
-        var g = 0L
-        var b = 0L
-        for (i in 0 until 81) {
-            r += buf.get(i * 4).toInt() and 0xFF
-            g += buf.get(i * 4 + 1).toInt() and 0xFF
-            b += buf.get(i * 4 + 2).toInt() and 0xFF
-        }
-        focusColor[0] = r / 81f / 255f
-        focusColor[1] = g / 81f / 255f
-        focusColor[2] = b / 81f / 255f
     }
 
     /**
@@ -559,6 +420,9 @@ class CameraRenderer(
          */
         fun zoomSharpen(zoom: Float): Float = ((zoom - 1f) * 0.2f).coerceIn(0f, 0.6f)
 
+        /** Konstanta waktu animasi rasio (detik). */
+        private const val ASPECT_TAU = 0.12f
+
         private val VS_PASS = """
             attribute vec4 aPosition;
             attribute vec2 aTexCoord;
@@ -569,24 +433,12 @@ class CameraRenderer(
             }
         """.trimIndent()
 
-        private const val STAB_SCALE = 1.15f
-        private const val STAB_MAX = 0.06f
-
-        /** Konstanta waktu animasi rasio (detik). */
-        private const val ASPECT_TAU = 0.12f
-
-        /** Ubah ke true jika ingin koreksi digital tetap jalan bersama OIS (bisa tumpang tindih). */
-        const val DIGITAL_WITH_OIS = false
-
         private val VS_CAMERA = """
             attribute vec4 aPosition;
             attribute vec2 aTexCoord;
             uniform mat4 uSTMatrix;
             uniform mat2 uRot;
             uniform float uMirror;
-            uniform mat2 uStabRot;
-            uniform vec2 uStabOffset;
-            uniform float uStabScale;
             uniform vec2 uCrop;
             varying vec2 vTexCoord;
             void main() {
@@ -595,7 +447,6 @@ class CameraRenderer(
                 if (uMirror > 0.5) q.x = 1.0 - q.x;
                 q = uRot * (q - 0.5) + 0.5;
                 q = (q - 0.5) * uCrop + 0.5;
-                q = uStabRot * ((q - 0.5) / uStabScale) + 0.5 + uStabOffset;
                 vTexCoord = (uSTMatrix * vec4(q, 0.0, 1.0)).xy;
             }
         """.trimIndent()
@@ -629,32 +480,14 @@ class CameraRenderer(
             }
         """.trimIndent()
 
-        /**
-         * Bokeh: area dekat titik fokus tetap tajam, makin jauh makin buram.
-         * Ini falloff radial, bukan depth map.
-         */
-        private val FS_BOKEH = """
-            precision highp float;
+        /** Menampilkan tekstur ke layar dengan kecerahan transisi. */
+        private val FS_PRESENT = """
+            precision mediump float;
             varying vec2 vTex;
-            uniform sampler2D uSharp;
-            uniform sampler2D uBlur;
-            uniform vec2 uFocus;
-            uniform vec2 uScale;
-            uniform vec3 uFocusColor;
-            uniform float uStrength;
+            uniform sampler2D uTex;
             uniform float uFade;
             void main() {
-                vec4 sharp = texture2D(uSharp, vTex);
-                vec4 blurred = texture2D(uBlur, vTex);
-                vec2 d = (vTex - uFocus) * uScale;
-                float r = length(d);
-                // Objek yang warnanya mirip titik fokus dan dekat dengannya tetap tajam
-                float spatial = 1.0 - smoothstep(0.10, 0.55, r);
-                float colorDiff = distance(sharp.rgb, uFocusColor);
-                float colorSim = 1.0 - smoothstep(0.10, 0.28, colorDiff);
-                float subject = max(colorSim * spatial, 1.0 - smoothstep(0.04, 0.16, r));
-                float mask = (1.0 - subject) * uStrength;
-                gl_FragColor = vec4(mix(sharp.rgb, blurred.rgb, mask) * uFade, 1.0);
+                gl_FragColor = vec4(texture2D(uTex, vTex).rgb * uFade, 1.0);
             }
         """.trimIndent()
     }

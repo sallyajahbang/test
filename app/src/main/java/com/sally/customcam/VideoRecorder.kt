@@ -13,7 +13,7 @@ private const val REC_TAG = "SallyCam"
 
 /**
  * Pembungkus MediaRecorder. Sumber video berupa Surface, jadi frame hasil
- * OpenGL (filter + bokeh) masuk ke encoder H.264, dan audio dari mikrofon (AAC).
+ * OpenGL (filter) masuk ke encoder H.264, dan audio dari mikrofon (AAC).
  */
 class VideoRecorder(private val context: Context) {
 

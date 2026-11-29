@@ -43,18 +43,6 @@
             android:tint="#FFFFFF" />
 
         <ImageButton
-            android:id="@+id/btnBokeh"
-            android:layout_width="52dp"
-            android:layout_height="52dp"
-            android:alpha="0.5"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Bokeh"
-            android:padding="12dp"
-            android:scaleType="fitCenter"
-            android:src="@drawable/ic_bokeh"
-            android:tint="#FFFFFF" />
-
-        <ImageButton
             android:id="@+id/btnFilter"
             android:layout_width="52dp"
             android:layout_height="52dp"
@@ -63,30 +51,6 @@
             android:padding="12dp"
             android:scaleType="fitCenter"
             android:src="@drawable/ic_filter"
-            android:tint="#FFFFFF" />
-
-        <ImageButton
-            android:id="@+id/btnStab"
-            android:layout_width="52dp"
-            android:layout_height="52dp"
-            android:alpha="0.5"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Stabilizer video"
-            android:padding="12dp"
-            android:scaleType="fitCenter"
-            android:src="@drawable/ic_stabilize"
-            android:tint="#FFFFFF" />
-
-        <ImageButton
-            android:id="@+id/btnUpscale"
-            android:layout_width="52dp"
-            android:layout_height="52dp"
-            android:alpha="0.5"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Upscale 4K"
-            android:padding="12dp"
-            android:scaleType="fitCenter"
-            android:src="@drawable/ic_upscale"
             android:tint="#FFFFFF" />
     </LinearLayout>
 
@@ -113,7 +77,7 @@
         android:src="@drawable/ic_focus"
         android:visibility="gone" />
 
-    <!-- Mode dan daftar zoom, di atas toolbar bawah -->
+    <!-- Zoom (slider muncul saat chip diklik), lalu pilihan mode di bawahnya -->
     <LinearLayout
         android:id="@+id/bottomStack"
         android:layout_width="wrap_content"
@@ -123,50 +87,66 @@
         android:gravity="center_horizontal"
         android:orientation="vertical">
 
-        <LinearLayout
-            android:id="@+id/modeRow"
-            android:layout_width="wrap_content"
+        <com.google.android.material.slider.Slider
+            android:id="@+id/zoomSlider"
+            android:layout_width="260dp"
             android:layout_height="wrap_content"
-            android:gravity="center"
-            android:orientation="horizontal"
-            android:paddingHorizontal="6dp"
-            android:paddingVertical="4dp">
-
-            <TextView
-                android:id="@+id/modePhoto"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:paddingHorizontal="14dp"
-                android:paddingVertical="8dp"
-                android:text="FOTO"
-                android:textColor="#FFD60A"
-                android:textSize="13sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/modeVideo"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:paddingHorizontal="14dp"
-                android:paddingVertical="8dp"
-                android:text="VIDEO"
-                android:textColor="#B3FFFFFF"
-                android:textSize="13sp"
-                android:textStyle="bold" />
-        </LinearLayout>
+            android:visibility="gone" />
 
         <LinearLayout
             android:id="@+id/zoomList"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
+            android:layout_marginTop="8dp"
             android:gravity="center"
             android:orientation="horizontal"
             android:paddingHorizontal="6dp"
             android:paddingVertical="4dp" />
+
+        <FrameLayout
+            android:id="@+id/modeRow"
+            android:layout_width="192dp"
+            android:layout_height="40dp"
+            android:layout_marginTop="10dp">
+
+            <!-- Indikator pill yang meluncur saat pindah mode -->
+            <View
+                android:id="@+id/modeIndicator"
+                android:layout_width="96dp"
+                android:layout_height="34dp"
+                android:layout_gravity="center_vertical|start"
+                android:layout_marginStart="3dp" />
+
+            <LinearLayout
+                android:id="@+id/modeLabels"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/modePhoto"
+                    android:layout_width="96dp"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:text="FOTO"
+                    android:textColor="#FFD60A"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/modeVideo"
+                    android:layout_width="96dp"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:text="VIDEO"
+                    android:textColor="#B3FFFFFF"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+        </FrameLayout>
     </LinearLayout>
 
-    <!-- Toolbar bawah: full width, blur dirender di GL -->
+    <!-- Toolbar bawah: full width, blur dirender di GL. Thumbnail di kanan bawah -->
     <LinearLayout
         android:id="@+id/bottomBar"
         android:layout_width="match_parent"
@@ -210,13 +190,12 @@
             android:layout_height="wrap_content"
             android:layout_weight="1">
 
-            <!-- Thumbnail foto/video terakhir, bentuk lingkaran dibuat di kode -->
             <ImageView
                 android:id="@+id/btnThumb"
                 android:layout_width="56dp"
                 android:layout_height="56dp"
                 android:layout_gravity="center"
-                android:contentDescription="Lihat hasil terakhir"
+                android:contentDescription="Lihat semua hasil"
                 android:scaleType="centerCrop" />
         </FrameLayout>
     </LinearLayout>
@@ -363,7 +342,7 @@
         </LinearLayout>
     </FrameLayout>
 
-    <!-- Viewer hasil foto/video terakhir -->
+    <!-- Viewer semua hasil di folder SallyCam: geser kiri/kanan untuk pindah -->
     <FrameLayout
         android:id="@+id/viewer"
         android:layout_width="match_parent"
@@ -373,17 +352,10 @@
         android:focusable="true"
         android:visibility="gone">
 
-        <ImageView
-            android:id="@+id/viewerImage"
+        <androidx.viewpager2.widget.ViewPager2
+            android:id="@+id/viewerPager"
             android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:scaleType="fitCenter" />
-
-        <VideoView
-            android:id="@+id/viewerVideo"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:visibility="gone" />
+            android:layout_height="match_parent" />
 
         <ImageButton
             android:id="@+id/viewerClose"

@@ -17,20 +17,10 @@ object NativeFilter {
     }
 
     /**
-     * Terapkan penajaman, filter warna, dan bokeh pada foto (urutannya sama dengan shader preview).
+     * Terapkan penajaman (untuk zoom) lalu filter warna pada foto.
      *
-     * @param focusU fokus horizontal (0..1, kiri ke kanan)
-     * @param focusV fokus vertikal (0..1, atas ke bawah)
      * @param sharpen kekuatan penajaman (0..1)
      * @return 0 jika sukses, nilai negatif jika gagal.
      */
-    external fun processStill(
-        bitmap: Bitmap,
-        mode: Int,
-        intensity: Float,
-        bokeh: Boolean,
-        focusU: Float,
-        focusV: Float,
-        sharpen: Float
-    ): Int
+    external fun processStill(bitmap: Bitmap, mode: Int, intensity: Float, sharpen: Float): Int
 }
