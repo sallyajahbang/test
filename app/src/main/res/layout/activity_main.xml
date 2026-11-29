@@ -9,6 +9,7 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
+    <!-- Toolbar atas: blur dirender di GL -->
     <LinearLayout
         android:id="@+id/topBar"
         android:layout_width="wrap_content"
@@ -88,12 +89,13 @@
         android:src="@drawable/ic_focus"
         android:visibility="gone" />
 
+    <!-- Mode dan daftar zoom, di atas toolbar bawah -->
     <LinearLayout
         android:id="@+id/bottomStack"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom|center_horizontal"
-        android:layout_marginBottom="28dp"
+        android:layout_marginBottom="136dp"
         android:gravity="center_horizontal"
         android:orientation="vertical">
 
@@ -138,43 +140,61 @@
             android:orientation="horizontal"
             android:paddingHorizontal="6dp"
             android:paddingVertical="4dp" />
+    </LinearLayout>
 
-        <LinearLayout
-            android:id="@+id/bottomBar"
-            android:layout_width="wrap_content"
+    <!-- Toolbar bawah: full width, blur dirender di GL -->
+    <LinearLayout
+        android:id="@+id/bottomBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingTop="14dp"
+        android:paddingBottom="26dp">
+
+        <FrameLayout
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingHorizontal="16dp"
-            android:paddingVertical="12dp">
+            android:layout_weight="1">
 
             <ImageButton
                 android:id="@+id/btnSwitch"
                 android:layout_width="52dp"
                 android:layout_height="52dp"
+                android:layout_gravity="center"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Ganti kamera"
                 android:padding="12dp"
                 android:scaleType="fitCenter"
                 android:src="@drawable/ic_switch_camera"
                 android:tint="#FFFFFF" />
+        </FrameLayout>
 
-            <ImageButton
-                android:id="@+id/btnShutter"
-                android:layout_width="80dp"
-                android:layout_height="80dp"
-                android:layout_marginHorizontal="16dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Ambil foto atau rekam"
-                android:padding="0dp"
-                android:scaleType="fitCenter"
-                android:src="@drawable/ic_shutter" />
+        <ImageButton
+            android:id="@+id/btnShutter"
+            android:layout_width="80dp"
+            android:layout_height="80dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Ambil foto atau rekam"
+            android:padding="0dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_shutter" />
 
-            <Space
-                android:layout_width="52dp"
-                android:layout_height="52dp" />
-        </LinearLayout>
+        <FrameLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1">
+
+            <!-- Thumbnail foto/video terakhir, bentuk lingkaran dibuat di kode -->
+            <ImageView
+                android:id="@+id/btnThumb"
+                android:layout_width="56dp"
+                android:layout_height="56dp"
+                android:layout_gravity="center"
+                android:contentDescription="Lihat hasil terakhir"
+                android:scaleType="centerCrop" />
+        </FrameLayout>
     </LinearLayout>
 
     <!-- Toast custom: pill blur di atas preview -->
@@ -211,7 +231,7 @@
             android:focusable="true"
             android:gravity="center_horizontal"
             android:orientation="vertical"
-            android:padding="22dp">
+            android:padding="24dp">
 
             <TextView
                 android:id="@+id/dialogTitle"
@@ -317,5 +337,41 @@
                 android:textStyle="bold"
                 android:visibility="gone" />
         </LinearLayout>
+    </FrameLayout>
+
+    <!-- Viewer hasil foto/video terakhir -->
+    <FrameLayout
+        android:id="@+id/viewer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#FF000000"
+        android:clickable="true"
+        android:focusable="true"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/viewerImage"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="fitCenter" />
+
+        <VideoView
+            android:id="@+id/viewerVideo"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone" />
+
+        <ImageButton
+            android:id="@+id/viewerClose"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_gravity="top|end"
+            android:layout_marginTop="40dp"
+            android:layout_marginEnd="12dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Tutup"
+            android:padding="12dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_close" />
     </FrameLayout>
 </FrameLayout>

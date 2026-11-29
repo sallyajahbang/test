@@ -1,8 +1,10 @@
 package com.sally.customcam
 
 import android.Manifest
+import android.animation.Animator
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -13,6 +15,7 @@ import android.graphics.Matrix
 import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
@@ -22,30 +25,38 @@ import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.params.MeteringRectangle
 import android.media.Image
 import android.media.ImageReader
+import android.net.Uri
 import android.opengl.GLSurfaceView
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Size
-import android.view.Gravity
+import android.view.Choreographer
 import android.view.GestureDetector
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.view.animation.DecelerateInterpolator
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.animation.doOnEnd
 import androidx.core.content.ContextCompat
 import com.sally.blurkit.BlurRegion
 import com.sally.customcam.databinding.ActivityMainBinding
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.min
@@ -65,24 +76,36 @@ class MainActivity : AppCompatActivity() {
     private var previewSurface: Surface? = null
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
-    private var previewBuilder: CaptureRequest.Builder? = null
+    @Volatile private var previewBuilder: CaptureRequest.Builder? = null
     private var imageReader: ImageReader? = null
 
     private var sensorOrientation = 90
     private var activeArray: Rect? = null
-    private var cropRect: Rect? = null
+    @Volatile private var cropRect: Rect? = null
     private var previewAspect = 4f / 3f
     private var maxZoom = 1f
-    private var zoomRatio = 1f
-    private var zoomAnimator: ValueAnimator? = null
+    private var useZoomRatio = false
 
+    // Zoom: nilai target dari UI, nilai saat ini dihaluskan per frame
+    @Volatile private var zoomRatio = 1f
+    private var zoomCurrent = 1f
+    private var zoomTarget = 1f
+    private var zoomFrameScheduled = false
+    @Volatile private var zoomSubmitQueued = false
+    private val zoomFrame = Choreographer.FrameCallback { stepZoom() }
+
+    private var fadeAnimator: ValueAnimator? = null
     private var isFrontCamera = false
-    private var torchOn = false
+    @Volatile private var torchOn = false
     private var aspectOption = AspectOption("4:3", 4f / 3f)
     private var mode = Mode.PHOTO
     private var recording = false
     private var videoRecorder: VideoRecorder? = null
     private var recordStartMs = 0L
+
+    private var lastMediaUri: Uri? = null
+    private var lastMediaIsVideo = false
+    private val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor()
 
     private lateinit var bgThread: HandlerThread
     private lateinit var bgHandler: Handler
@@ -95,6 +118,7 @@ class MainActivity : AppCompatActivity() {
         AspectOption("18:9", 2f)
     )
     private val zoomPresets = listOf(1f, 2f, 3f, 5f, 10f)
+    private val filterNames = arrayOf("None", "Grayscale", "Warm", "Contrast")
     private val optionRows = mutableListOf<TextView>()
 
     // Tint kaca untuk setiap elemen (RGB + alpha)
@@ -104,13 +128,11 @@ class MainActivity : AppCompatActivity() {
     private val tintSelected = floatArrayOf(1f, 0.84f, 0.04f, 0.24f)
     private val tintField = floatArrayOf(1f, 1f, 1f, 0.09f)
     private val tintAccent = floatArrayOf(1f, 0.84f, 0.04f, 0.30f)
-    private val filterNames = arrayOf("None", "Grayscale", "Warm", "Contrast")
 
     private val scaleDetector by lazy {
         ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(detector: ScaleGestureDetector): Boolean {
-                zoomAnimator?.cancel()
-                applyZoom(zoomRatio * detector.scaleFactor)
+                setZoomTarget(zoomTarget * detector.scaleFactor)
                 return true
             }
         })
@@ -119,7 +141,7 @@ class MainActivity : AppCompatActivity() {
     private val gestureDetector by lazy {
         GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDoubleTap(e: MotionEvent): Boolean {
-                setZoomAnimated(1f)
+                setZoomTarget(1f)
                 return true
             }
 
@@ -163,8 +185,6 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
-    private val resetFocusRunnable = Runnable { resetContinuousFocus() }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
@@ -178,7 +198,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
         binding.glPreview.setEGLContextClientVersion(2)
-        // Konfigurasi harus sama dengan EGL config perekaman (RGB888 tanpa depth)
         binding.glPreview.setEGLConfigChooser(RecordableConfigChooser())
         binding.glPreview.setRenderer(renderer)
         binding.glPreview.renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
@@ -200,12 +219,41 @@ class MainActivity : AppCompatActivity() {
         binding.modePhoto.setOnClickListener { setMode(Mode.PHOTO) }
         binding.modeVideo.setOnClickListener { setMode(Mode.VIDEO) }
 
+        // Thumbnail: bentuk lingkaran dengan outline putih
+        binding.btnThumb.clipToOutline = true
+        binding.btnThumb.outlineProvider = ViewOutlineProvider.BACKGROUND
+        binding.btnThumb.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor("#33FFFFFF"))
+            setStroke(dp(2), Color.WHITE)
+        }
+        binding.btnThumb.setOnClickListener { openViewer() }
+
+        binding.viewerClose.setOnClickListener { closeViewer() }
+        binding.viewerVideo.setOnClickListener {
+            if (binding.viewerVideo.isPlaying) binding.viewerVideo.pause() else binding.viewerVideo.start()
+        }
+
         binding.overlay.setOnClickListener { hideOverlay() }
         binding.dialogButton.setOnClickListener { hideOverlay() }
         binding.customApply.setOnClickListener { applyCustomAspect() }
 
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                when {
+                    binding.viewer.visibility == View.VISIBLE -> closeViewer()
+                    binding.overlay.visibility == View.VISIBLE -> hideOverlay()
+                    else -> {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                    }
+                }
+            }
+        })
+
         updateModeUi()
         updateDisplayRotation()
+        refreshLatestMedia()
 
         val relayout = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateBlurRegions() }
         binding.topBar.addOnLayoutChangeListener(relayout)
@@ -217,6 +265,11 @@ class MainActivity : AppCompatActivity() {
         binding.dialogOptions.addOnLayoutChangeListener(relayout)
         binding.customPanel.addOnLayoutChangeListener(relayout)
         binding.glPreview.addOnLayoutChangeListener(relayout)
+    }
+
+    override fun onDestroy() {
+        ioExecutor.shutdown()
+        super.onDestroy()
     }
 
     override fun onResume() {
@@ -290,7 +343,14 @@ class MainActivity : AppCompatActivity() {
         val chars = cameraManager.getCameraCharacteristics(id)
         sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
         activeArray = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
-        maxZoom = min(chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f, 8f)
+
+        // Zoom hardware (CONTROL_ZOOM_RATIO) lebih halus, tersedia mulai Android 11
+        val zoomRange = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+        } else null
+        useZoomRatio = zoomRange != null
+        maxZoom = if (zoomRange != null) min(zoomRange.upper, 8f)
+        else min(chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f, 8f)
 
         val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return
         val ratio = aspectOption.ratio
@@ -311,6 +371,8 @@ class MainActivity : AppCompatActivity() {
             }, bgHandler)
         }
 
+        zoomCurrent = 1f
+        zoomTarget = 1f
         zoomRatio = 1f
         cropRect = computeCrop(1f)
         buildZoomChips()
@@ -320,11 +382,6 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Exception) {
             toast("Gagal membuka kamera")
         }
-    }
-
-    private fun restartCamera() {
-        closeCamera()
-        binding.glPreview.postDelayed({ startIfReady() }, 150)
     }
 
     private fun pickCameraId(front: Boolean): String? =
@@ -371,7 +428,7 @@ class MainActivity : AppCompatActivity() {
                 set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
                 set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
                 set(CaptureRequest.FLASH_MODE, flashMode())
-                cropRect?.let { set(CaptureRequest.SCALER_CROP_REGION, it) }
+                applyZoomTo(this, zoomRatio)
             }
             previewBuilder = builder
 
@@ -399,7 +456,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun closeCamera() {
-        zoomAnimator?.cancel()
         captureSession?.close()
         captureSession = null
         cameraDevice?.close()
@@ -412,9 +468,52 @@ class MainActivity : AppCompatActivity() {
     private fun flashMode() =
         if (torchOn) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF
 
-    // ---------- Zoom ----------
+    // ---------- Transisi (fade) & ganti lensa ----------
 
-    /** Crop sensor dengan rasio sama dengan preview, sehingga tidak gepeng. */
+    private fun fadeTo(target: Float, durationMs: Long, end: (() -> Unit)? = null) {
+        fadeAnimator?.cancel()
+        fadeAnimator = ValueAnimator.ofFloat(renderer.fade, target).apply {
+            this.duration = durationMs
+            interpolator = DecelerateInterpolator()
+            addUpdateListener {
+                renderer.fade = it.animatedValue as Float
+                binding.glPreview.requestRender()
+            }
+            if (end != null) doOnEnd { end() }
+            start()
+        }
+    }
+
+    /**
+     * Ganti kamera/rasio dengan transisi: layar memudar ke hitam, kamera dibuka ulang,
+     * lalu memudar kembali saat frame pertama sudah masuk.
+     */
+    private fun reopenWithFade(change: () -> Unit) {
+        fadeTo(0f, 160L) {
+            closeCamera()
+            change()
+            renderer.onFirstFrame = { runOnUiThread { fadeTo(1f, 280L) } }
+            renderer.awaitFrame()
+            binding.glPreview.postDelayed({ startIfReady() }, 120)
+            // Jaga-jaga bila frame tidak pernah datang
+            binding.glPreview.postDelayed({
+                if (renderer.fade < 0.99f) fadeTo(1f, 280L)
+            }, 2500)
+        }
+    }
+
+    private fun switchCamera() {
+        if (recording) return
+        reopenWithFade {
+            isFrontCamera = !isFrontCamera
+            torchOn = false
+            binding.btnTorch.setImageResource(R.drawable.ic_flash_off)
+        }
+    }
+
+    // ---------- Zoom (halus, per frame) ----------
+
+    /** Crop sensor dengan rasio sama dengan preview, dipakai bila zoom lewat crop. */
     private fun computeCrop(zoom: Float): Rect? {
         val area = activeArray ?: return null
         val maxW = area.width() / zoom
@@ -438,30 +537,53 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    private fun applyZoom(z: Float) {
-        zoomRatio = z.coerceIn(1f, maxZoom)
-        cropRect = computeCrop(zoomRatio) ?: cropRect
-        val builder = previewBuilder
-        val session = captureSession
-        if (builder != null && session != null) {
-            cropRect?.let { builder.set(CaptureRequest.SCALER_CROP_REGION, it) }
+    /** Isi builder dengan nilai zoom (CONTROL_ZOOM_RATIO atau crop). Dipanggil di bgHandler. */
+    private fun applyZoomTo(builder: CaptureRequest.Builder, z: Float) {
+        if (useZoomRatio) {
+            builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, z)
+        } else {
+            computeCrop(z)?.let { builder.set(CaptureRequest.SCALER_CROP_REGION, it) }
+        }
+    }
+
+    private fun setZoomTarget(z: Float) {
+        zoomTarget = z.coerceIn(1f, maxZoom)
+        updateZoomChips()
+        scheduleZoomFrame()
+    }
+
+    private fun scheduleZoomFrame() {
+        if (zoomFrameScheduled) return
+        zoomFrameScheduled = true
+        Choreographer.getInstance().postFrameCallback(zoomFrame)
+    }
+
+    /** Setiap frame, nilai zoom bergerak mendekati target. */
+    private fun stepZoom() {
+        zoomFrameScheduled = false
+        val diff = zoomTarget - zoomCurrent
+        zoomCurrent = if (abs(diff) < 0.003f) zoomTarget else zoomCurrent + diff * 0.2f
+        zoomRatio = zoomCurrent
+        cropRect = computeCrop(zoomCurrent) ?: cropRect
+        updateZoomChips()
+        submitZoomRequest()
+        if (zoomCurrent != zoomTarget) scheduleZoomFrame()
+    }
+
+    /** Kirim perubahan zoom ke kamera, digabung agar tidak menumpuk. */
+    private fun submitZoomRequest() {
+        if (zoomSubmitQueued) return
+        zoomSubmitQueued = true
+        bgHandler.post {
+            zoomSubmitQueued = false
+            val builder = previewBuilder ?: return@post
+            val session = captureSession ?: return@post
+            applyZoomTo(builder, zoomRatio)
             try {
                 session.setRepeatingRequest(builder.build(), null, bgHandler)
             } catch (e: Exception) {
                 // sesi sedang ditutup, abaikan
             }
-        }
-        updateZoomChips()
-    }
-
-    /** Zoom halus ke target dengan animasi (dipakai untuk chip dan double-tap). */
-    private fun setZoomAnimated(target: Float, durationMs: Long = 260L) {
-        zoomAnimator?.cancel()
-        zoomAnimator = ValueAnimator.ofFloat(zoomRatio, target.coerceIn(1f, maxZoom)).apply {
-            this.duration = durationMs
-            interpolator = DecelerateInterpolator()
-            addUpdateListener { applyZoom(it.animatedValue as Float) }
-            start()
         }
     }
 
@@ -473,7 +595,7 @@ class MainActivity : AppCompatActivity() {
                 textSize = 14f
                 setPadding(dp(14), dp(8), dp(14), dp(8))
                 tag = preset
-                setOnClickListener { setZoomAnimated(preset) }
+                setOnClickListener { setZoomTarget(preset) }
             }
             binding.zoomList.addView(chip)
         }
@@ -485,7 +607,7 @@ class MainActivity : AppCompatActivity() {
         for (i in 0 until list.childCount) {
             val chip = list.getChildAt(i) as TextView
             val preset = chip.tag as Float
-            val selected = abs(zoomRatio - preset) < 0.1f
+            val selected = abs(zoomTarget - preset) < 0.1f
             chip.setTextColor(if (selected) Color.parseColor("#FFD60A") else Color.argb(190, 255, 255, 255))
             chip.setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
         }
@@ -493,27 +615,22 @@ class MainActivity : AppCompatActivity() {
 
     // ---------- Kontrol ----------
 
-    private fun switchCamera() {
-        if (recording) return
-        isFrontCamera = !isFrontCamera
-        torchOn = false
-        binding.btnTorch.setImageResource(R.drawable.ic_flash_off)
-        closeCamera()
-        binding.glPreview.postDelayed({ startIfReady() }, 300)
-    }
-
     private fun toggleTorch() {
         torchOn = !torchOn
         binding.btnTorch.setImageResource(if (torchOn) R.drawable.ic_flash_on else R.drawable.ic_flash_off)
-        val builder = previewBuilder ?: return
-        val session = captureSession ?: return
-        builder.set(CaptureRequest.FLASH_MODE, flashMode())
-        try {
-            session.setRepeatingRequest(builder.build(), null, bgHandler)
-        } catch (e: Exception) {
-            torchOn = false
-            binding.btnTorch.setImageResource(R.drawable.ic_flash_off)
-            toast("Flash tidak didukung")
+        bgHandler.post {
+            val builder = previewBuilder ?: return@post
+            val session = captureSession ?: return@post
+            builder.set(CaptureRequest.FLASH_MODE, flashMode())
+            try {
+                session.setRepeatingRequest(builder.build(), null, bgHandler)
+            } catch (e: Exception) {
+                runOnUiThread {
+                    torchOn = false
+                    binding.btnTorch.setImageResource(R.drawable.ic_flash_off)
+                    toast("Flash tidak didukung")
+                }
+            }
         }
     }
 
@@ -648,7 +765,7 @@ class MainActivity : AppCompatActivity() {
         hideOverlay()
         if (option.ratio == aspectOption.ratio) return
         aspectOption = option
-        restartCamera()
+        reopenWithFade { }
     }
 
     private fun showOverlay() {
@@ -681,6 +798,7 @@ class MainActivity : AppCompatActivity() {
         if (u !in 0f..1f || v !in 0f..1f) return
 
         renderer.setFocus(u, v)
+        binding.glPreview.requestRender()
         showFocusRing(x, y)
         val (sx, sy) = contentToSensor(u, v)
         triggerFocus(sx, sy)
@@ -703,28 +821,29 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun triggerFocus(sx: Int, sy: Int) {
-        val builder = previewBuilder ?: return
-        val session = captureSession ?: return
-        val area = activeArray ?: return
-        val half = min(area.width(), area.height()) / 14
-        val left = (sx - half).coerceIn(area.left, area.right - 2 * half)
-        val top = (sy - half).coerceIn(area.top, area.bottom - 2 * half)
-        val region = arrayOf(
-            MeteringRectangle(left, top, 2 * half, 2 * half, MeteringRectangle.METERING_WEIGHT_MAX)
-        )
-        try {
-            builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
-            builder.set(CaptureRequest.CONTROL_AF_REGIONS, region)
-            builder.set(CaptureRequest.CONTROL_AE_REGIONS, region)
-            session.setRepeatingRequest(builder.build(), null, bgHandler)
-            builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
-            session.capture(builder.build(), null, bgHandler)
-            builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
-        } catch (e: Exception) {
-            return
+        bgHandler.post {
+            val builder = previewBuilder ?: return@post
+            val session = captureSession ?: return@post
+            val area = activeArray ?: return@post
+            val half = min(area.width(), area.height()) / 14
+            val left = (sx - half).coerceIn(area.left, area.right - 2 * half)
+            val top = (sy - half).coerceIn(area.top, area.bottom - 2 * half)
+            val region = arrayOf(
+                MeteringRectangle(left, top, 2 * half, 2 * half, MeteringRectangle.METERING_WEIGHT_MAX)
+            )
+            try {
+                builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
+                builder.set(CaptureRequest.CONTROL_AF_REGIONS, region)
+                builder.set(CaptureRequest.CONTROL_AE_REGIONS, region)
+                session.setRepeatingRequest(builder.build(), null, bgHandler)
+                builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
+                session.capture(builder.build(), null, bgHandler)
+                builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+            } catch (e: Exception) {
+                return@post
+            }
         }
-        binding.glPreview.removeCallbacks(resetFocusRunnable)
-        binding.glPreview.postDelayed(resetFocusRunnable, 3000)
+        binding.glPreview.postDelayed({ bgHandler.post { resetContinuousFocus() } }, 3000)
     }
 
     private fun resetContinuousFocus() {
@@ -766,7 +885,7 @@ class MainActivity : AppCompatActivity() {
                 addTarget(reader.surface)
                 set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
                 set(CaptureRequest.FLASH_MODE, flashMode())
-                cropRect?.let { set(CaptureRequest.SCALER_CROP_REGION, it) }
+                applyZoomTo(this, zoomRatio)
             }
             session.capture(request.build(), null, bgHandler)
         } catch (e: Exception) {
@@ -838,6 +957,7 @@ class MainActivity : AppCompatActivity() {
         val encErr = renderer.encoderError
         val rec = videoRecorder
         val recErr = if (rec == null) "Perekam tidak aktif" else rec.stop()
+        val savedUri = rec?.savedUri
         videoRecorder = null
         recording = false
         binding.recordTimer.removeCallbacks(timerTick)
@@ -847,9 +967,157 @@ class MainActivity : AppCompatActivity() {
         val reason = encErr ?: recErr
         if (reason == null) {
             toast("Video tersimpan di Movies/SallyCam")
+            if (savedUri != null) updateThumbnail(savedUri, isVideo = true)
         } else {
             showMessage("Video gagal disimpan", reason)
         }
+    }
+
+    // ---------- Thumbnail & viewer ----------
+
+    private fun loadThumb(uri: Uri, size: Int): Bitmap? =
+        try {
+            contentResolver.loadThumbnail(uri, Size(size, size), null)
+        } catch (e: Exception) {
+            null
+        }
+
+    /** Cari foto/video SallyCam terbaru untuk thumbnail awal. */
+    private fun refreshLatestMedia() {
+        ioExecutor.execute {
+            var best: Triple<Long, Uri, Boolean>? = null
+            val sources = listOf(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI to false,
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI to true
+            )
+            for ((collection, isVideo) in sources) {
+                try {
+                    contentResolver.query(
+                        collection,
+                        arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DATE_ADDED),
+                        "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
+                        arrayOf("%SallyCam%"),
+                        "${MediaStore.MediaColumns.DATE_ADDED} DESC"
+                    )?.use { c ->
+                        if (c.moveToFirst()) {
+                            val uri = ContentUris.withAppendedId(collection, c.getLong(0))
+                            val date = c.getLong(1)
+                            if (best == null || date > best!!.first) best = Triple(date, uri, isVideo)
+                        }
+                    }
+                } catch (e: Exception) {
+                    // abaikan sumber yang gagal
+                }
+            }
+            val found = best ?: return@execute
+            val bmp = loadThumb(found.second, 256)
+            runOnUiThread { setLastMedia(found.second, found.third, bmp) }
+        }
+    }
+
+    /** Perbarui thumbnail setelah foto/video baru disimpan. */
+    private fun updateThumbnail(uri: Uri, isVideo: Boolean) {
+        ioExecutor.execute {
+            val bmp = loadThumb(uri, 256)
+            runOnUiThread { setLastMedia(uri, isVideo, bmp) }
+        }
+    }
+
+    private fun setLastMedia(uri: Uri, isVideo: Boolean, bmp: Bitmap?) {
+        lastMediaUri = uri
+        lastMediaIsVideo = isVideo
+        if (bmp != null) binding.btnThumb.setImageBitmap(bmp)
+    }
+
+    /** Viewer terbuka dari posisi thumbnail: bergeser ke tengah sambil membesar. */
+    private fun openViewer() {
+        val uri = lastMediaUri ?: run {
+            toast("Belum ada hasil")
+            return
+        }
+        val img = binding.viewerImage
+        val vw = binding.viewer.width.toFloat()
+        val vh = binding.viewer.height.toFloat()
+        val thumbCx = thumbCenterInViewer().first
+        val thumbCy = thumbCenterInViewer().second
+        val scale = binding.btnThumb.width.toFloat() / vw
+
+        binding.btnThumb.drawable?.let { img.setImageDrawable(it) }
+        img.visibility = View.VISIBLE
+        binding.viewerVideo.visibility = View.GONE
+        img.translationX = thumbCx - vw / 2f
+        img.translationY = thumbCy - vh / 2f
+        img.scaleX = scale
+        img.scaleY = scale
+
+        binding.viewer.alpha = 0f
+        binding.viewer.visibility = View.VISIBLE
+        binding.viewer.animate().alpha(1f).setDuration(260).start()
+        img.animate()
+            .translationX(0f).translationY(0f).scaleX(1f).scaleY(1f)
+            .setDuration(340)
+            .setInterpolator(DecelerateInterpolator())
+            .withEndAction { if (lastMediaIsVideo) showVideo(uri) }
+            .start()
+
+        ioExecutor.execute {
+            val big = loadThumb(uri, 1440)
+            runOnUiThread {
+                if (big != null && binding.viewer.visibility == View.VISIBLE && !lastMediaIsVideo) {
+                    img.setImageBitmap(big)
+                }
+            }
+        }
+    }
+
+    private fun showVideo(uri: Uri) {
+        if (binding.viewer.visibility != View.VISIBLE) return
+        binding.viewerImage.visibility = View.GONE
+        binding.viewerVideo.visibility = View.VISIBLE
+        binding.viewerVideo.setVideoURI(uri)
+        binding.viewerVideo.setOnPreparedListener { mp ->
+            mp.isLooping = true
+            binding.viewerVideo.start()
+        }
+    }
+
+    /** Viewer mengecil kembali ke thumbnail lalu tertutup. */
+    private fun closeViewer() {
+        if (binding.viewer.visibility != View.VISIBLE) return
+        binding.viewerVideo.stopPlayback()
+        binding.viewerVideo.visibility = View.GONE
+        val img = binding.viewerImage
+        img.visibility = View.VISIBLE
+        binding.btnThumb.drawable?.let { img.setImageDrawable(it) }
+
+        val vw = binding.viewer.width.toFloat()
+        val vh = binding.viewer.height.toFloat()
+        val (cx, cy) = thumbCenterInViewer()
+        val scale = binding.btnThumb.width.toFloat() / vw
+        img.animate()
+            .translationX(cx - vw / 2f).translationY(cy - vh / 2f)
+            .scaleX(scale).scaleY(scale)
+            .setDuration(280)
+            .setInterpolator(DecelerateInterpolator())
+            .start()
+        binding.viewer.animate().alpha(0f).setDuration(280).withEndAction {
+            binding.viewer.visibility = View.GONE
+            img.translationX = 0f
+            img.translationY = 0f
+            img.scaleX = 1f
+            img.scaleY = 1f
+        }.start()
+    }
+
+    /** Pusat thumbnail dalam koordinat viewer. */
+    private fun thumbCenterInViewer(): Pair<Float, Float> {
+        val vLoc = IntArray(2)
+        binding.viewer.getLocationInWindow(vLoc)
+        val tLoc = IntArray(2)
+        binding.btnThumb.getLocationInWindow(tLoc)
+        val cx = (tLoc[0] - vLoc[0]) + binding.btnThumb.width / 2f
+        val cy = (tLoc[1] - vLoc[1]) + binding.btnThumb.height / 2f
+        return cx to cy
     }
 
     // ---------- Blur toolbar & overlay ----------
@@ -860,7 +1128,7 @@ class MainActivity : AppCompatActivity() {
         val glHeight = binding.glPreview.height.toFloat()
         val out = mutableListOf<BlurRegion>()
 
-        // radius null = pill (setengah tinggi/lebar terkecil)
+        // radius null = pill (setengah tinggi/lebar terkecil); radius 0 = persegi
         fun add(v: View, radius: Float? = null, tint: FloatArray = tintBar) {
             if (!v.isShown || v.width <= 0 || v.height <= 0) return
             val loc = IntArray(2)
@@ -881,11 +1149,11 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        // Toolbar & kontrol utama (pill)
+        // Toolbar atas & mode/zoom (pill), toolbar bawah full width (persegi)
         add(binding.topBar)
         add(binding.modeRow)
         add(binding.zoomList)
-        add(binding.bottomBar)
+        add(binding.bottomBar, 0f, tintBar)
         add(binding.toastView)
 
         // Dialog: kartu persegi membulat
@@ -920,8 +1188,9 @@ class MainActivity : AppCompatActivity() {
         // Filter foto diproses di C++ (native)
         NativeFilter.applyFilter(mutable, renderer.filterMode, 1.0f)
 
-        saveBitmap(mutable)
+        val uri = saveBitmap(mutable)
         mutable.recycle()
+        if (uri != null) runOnUiThread { updateThumbnail(uri, isVideo = false) }
     }
 
     private fun applyOrientation(src: Bitmap): Bitmap {
@@ -934,7 +1203,7 @@ class MainActivity : AppCompatActivity() {
         return Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
     }
 
-    private fun saveBitmap(bitmap: Bitmap) {
+    private fun saveBitmap(bitmap: Bitmap): Uri? {
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, "SallyCam_${System.currentTimeMillis()}.jpg")
             put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
@@ -942,9 +1211,9 @@ class MainActivity : AppCompatActivity() {
             put(MediaStore.Images.Media.IS_PENDING, 1)
         }
         val resolver = contentResolver
-        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
 
-        try {
+        return try {
             resolver.openOutputStream(uri)?.use { out ->
                 bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
             }
@@ -952,9 +1221,11 @@ class MainActivity : AppCompatActivity() {
             values.put(MediaStore.Images.Media.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
             toast("Tersimpan di Pictures/SallyCam")
+            uri
         } catch (e: Exception) {
             resolver.delete(uri, null, null)
             toast("Gagal menyimpan foto")
+            null
         }
     }
 

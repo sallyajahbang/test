@@ -21,6 +21,10 @@ class VideoRecorder(private val context: Context) {
     private var uri: Uri? = null
     private var pfd: ParcelFileDescriptor? = null
 
+    /** URI video yang berhasil disimpan (null jika belum / gagal). */
+    var savedUri: Uri? = null
+        private set
+
     /** Menyiapkan perekam. Mengembalikan Surface input video, atau null jika gagal. */
     fun prepare(width: Int, height: Int, withAudio: Boolean): Surface? {
         val resolver = context.contentResolver
@@ -101,6 +105,7 @@ class VideoRecorder(private val context: Context) {
         if (error == null) {
             val values = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
             resolver.update(target, values, null, null)
+            savedUri = target
         } else {
             resolver.delete(target, null, null)
         }

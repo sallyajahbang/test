@@ -11,6 +11,8 @@ import android.opengl.GLES20.*
 import android.opengl.GLSurfaceView
 import android.util.Log
 import android.view.Surface
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import com.sally.blurkit.BlurRegion
 import com.sally.blurkit.GlUtil
 import com.sally.blurkit.RealtimeBlur
@@ -46,6 +48,15 @@ class CameraRenderer(
     @Volatile var encoderError: String? = null
         private set
     @Volatile var bokehEnabled: Boolean = false
+
+    /** Kecerahan keseluruhan, dipakai untuk transisi ganti lensa (0 = hitam, 1 = normal). */
+    @Volatile var fade: Float = 1f
+
+    /** Dipanggil sekali pada frame kamera pertama setelah [awaitFrame]. Dipanggil dari thread listener. */
+    @Volatile var onFirstFrame: (() -> Unit)? = null
+    @Volatile private var framePending = false
+    @Volatile private var sampleFocus = true
+    private val focusColor = floatArrayOf(0.5f, 0.5f, 0.5f)
 
     /** Geser preview ke atas, fraksi dari tinggi view. */
     @Volatile var previewShift: Float = 0.05f
@@ -105,6 +116,12 @@ class CameraRenderer(
     fun setFocus(u: Float, vTopDown: Float) {
         focusX = u
         focusY = 1f - vTopDown
+        sampleFocus = true
+    }
+
+    /** Tandai bahwa frame kamera berikutnya adalah frame pertama setelah kamera dibuka ulang. */
+    fun awaitFrame() {
+        framePending = true
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -123,7 +140,13 @@ class CameraRenderer(
         surfaceTexture?.release()
         val st = SurfaceTexture(oesTex).apply {
             setDefaultBufferSize(bufW, bufH)
-            setOnFrameAvailableListener { glView.requestRender() }
+            setOnFrameAvailableListener {
+                if (framePending) {
+                    framePending = false
+                    onFirstFrame?.invoke()
+                }
+                glView.requestRender()
+            }
         }
         surfaceTexture = st
         val s = Surface(st)
@@ -160,6 +183,10 @@ class CameraRenderer(
         glClear(GL_COLOR_BUFFER_BIT)
         glViewport(fit[0], fit[1], fit[2], fit[3])
         drawCamera(shader)
+        if (sampleFocus) {
+            sampleFocusColor(fit)
+            sampleFocus = false
+        }
         presentToScreen(target.texture, blurPreview, viewW, viewH, fit, regions)
 
         // 2) Rekam: kirim frame yang sama ke encoder
@@ -345,8 +372,29 @@ class CameraRenderer(
         // Skala agar jarak dihitung dalam satuan tinggi konten
         glUniform2f(sh.loc("uScale"), w.toFloat() / fit[3], h.toFloat() / fit[3])
         glUniform1f(sh.loc("uStrength"), strength)
+        glUniform3f(sh.loc("uFocusColor"), focusColor[0], focusColor[1], focusColor[2])
+        glUniform1f(sh.loc("uFade"), fade)
         GlUtil.drawFullQuad(sh.aPosition, sh.aTexCoord)
         glActiveTexture(GL_TEXTURE0)
+    }
+
+    /** Baca warna scene di sekitar titik fokus (9x9 piksel). Harus dipanggil saat scene FBO aktif. */
+    private fun sampleFocusColor(fit: IntArray) {
+        val px = (fit[0] + focusX * fit[2]).roundToInt().coerceIn(4, viewW - 5)
+        val py = (fit[1] + focusY * fit[3]).roundToInt().coerceIn(4, viewH - 5)
+        val buf = ByteBuffer.allocateDirect(9 * 9 * 4).order(ByteOrder.nativeOrder())
+        glReadPixels(px - 4, py - 4, 9, 9, GL_RGBA, GL_UNSIGNED_BYTE, buf)
+        var r = 0L
+        var g = 0L
+        var b = 0L
+        for (i in 0 until 81) {
+            r += buf.get(i * 4).toInt() and 0xFF
+            g += buf.get(i * 4 + 1).toInt() and 0xFF
+            b += buf.get(i * 4 + 2).toInt() and 0xFF
+        }
+        focusColor[0] = r / 81f / 255f
+        focusColor[1] = g / 81f / 255f
+        focusColor[2] = b / 81f / 255f
     }
 
     /**
@@ -438,14 +486,21 @@ class CameraRenderer(
             uniform sampler2D uBlur;
             uniform vec2 uFocus;
             uniform vec2 uScale;
+            uniform vec3 uFocusColor;
             uniform float uStrength;
+            uniform float uFade;
             void main() {
                 vec4 sharp = texture2D(uSharp, vTex);
                 vec4 blurred = texture2D(uBlur, vTex);
                 vec2 d = (vTex - uFocus) * uScale;
                 float r = length(d);
-                float mask = smoothstep(0.16, 0.62, r) * uStrength;
-                gl_FragColor = mix(sharp, blurred, mask);
+                // Objek yang warnanya mirip titik fokus dan dekat dengannya tetap tajam
+                float spatial = 1.0 - smoothstep(0.10, 0.55, r);
+                float colorDiff = distance(sharp.rgb, uFocusColor);
+                float colorSim = 1.0 - smoothstep(0.10, 0.28, colorDiff);
+                float subject = max(colorSim * spatial, 1.0 - smoothstep(0.04, 0.16, r));
+                float mask = (1.0 - subject) * uStrength;
+                gl_FragColor = vec4(mix(sharp.rgb, blurred.rgb, mask) * uFade, 1.0);
             }
         """.trimIndent()
     }
