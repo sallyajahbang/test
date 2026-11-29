@@ -1,19 +1,21 @@
 # SallyCam
 
-Aplikasi kamera custom untuk Android 10+ (minSdk 29).
+Aplikasi kamera Android (package `com.sally.sallycam`) dengan blur GPU realtime
+dari library `sallyblur`.
 
-- UI & kontrol kamera: Kotlin + Camera2 API
-- Pemrosesan filter gambar: C++ (NDK / JNI)
-- Build: GitHub Actions (`.github/workflows/android.yml`)
-
-## Fitur
-- Preview kamera (belakang/depan)
-- Ganti kamera
-- Flash / torch
-- Filter foto: None, Grayscale, Warm, Contrast (diproses di native)
-- Simpan ke `Pictures/SallyCam` via MediaStore
+## Struktur
+- `app/`: aplikasi SallyCam (Kotlin, CameraX).
+- `sallyblur/`: library blur GPU (Kotlin + C++/OpenGL ES) untuk Android 10+.
 
 ## Build
-1. Push repo ke GitHub.
-2. Buka tab Actions, tunggu job selesai.
-3. Download artifact `SallyCam-debug`, install APK di perangkat.
+Build di GitHub Actions sudah diatur di `.github/workflows/android.yml`.
+Push ke `main`, lalu unduh APK dari tab Actions > Artifacts.
+
+Untuk build lokal dengan Android Studio: buka folder ini, lalu Sync Project.
+Jika ingin memakai `./gradlew`, jalankan `gradle wrapper --gradle-version 8.9` sekali
+lalu commit `gradlew`, `gradlew.bat`, dan folder `gradle/`.
+
+## Catatan
+- Minimal Android 10 (API 29).
+- Dialog, popup, toast, dan toolbar memakai blur GPU dari `sallyblur`, bukan window blur Android 12.
+- Release build masih memakai debug keystore. Buat keystore sendiri untuk rilis.

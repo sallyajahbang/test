@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">SallyCam</string>
+    <string name="ratio">Rasio</string>
+    <string name="mode">Ganti mode foto/video</string>
+    <string name="shutter">Ambil</string>
+    <string name="flip">Balik kamera</string>
+    <string name="perm_needed">Izin kamera dan mikrofon diperlukan</string>
+    <string name="photo_saved">Foto tersimpan</string>
+    <string name="video_saved">Video tersimpan</string>
+    <string name="capture_failed">Gagal menyimpan</string>
+    <string name="busy">Hentikan rekaman dulu</string>
+    <string name="about_title">SallyCam</string>
+    <string name="about_msg">Kamera dengan blur GPU realtime dan rasio yang bisa diubah langsung.</string>
+</resources>

@@ -2,372 +2,82 @@
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#000000">
+    android:background="@color/black">
 
-    <android.opengl.GLSurfaceView
+    <!-- Preview GPU: kamera, crop rasio, dan blur kaca dari library sallyblur -->
+    <com.sally.blur.BlurSurface
         android:id="@+id/glPreview"
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
-    <!-- Toolbar atas: blur dirender di GL -->
-    <LinearLayout
+    <com.sally.blur.BlurView
         android:id="@+id/topBar"
-        android:layout_width="wrap_content"
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_gravity="top|center_horizontal"
-        android:layout_marginTop="16dp"
-        android:orientation="horizontal"
-        android:paddingHorizontal="8dp"
-        android:paddingVertical="6dp">
-
-        <ImageButton
-            android:id="@+id/btnTorch"
-            android:layout_width="52dp"
-            android:layout_height="52dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Flash"
-            android:padding="12dp"
-            android:scaleType="fitCenter"
-            android:src="@drawable/ic_flash_off"
-            android:tint="#FFFFFF" />
-
-        <ImageButton
-            android:id="@+id/btnAspect"
-            android:layout_width="52dp"
-            android:layout_height="52dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Rasio"
-            android:padding="12dp"
-            android:scaleType="fitCenter"
-            android:src="@drawable/ic_aspect"
-            android:tint="#FFFFFF" />
-
-        <ImageButton
-            android:id="@+id/btnFilter"
-            android:layout_width="52dp"
-            android:layout_height="52dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Filter"
-            android:padding="12dp"
-            android:scaleType="fitCenter"
-            android:src="@drawable/ic_filter"
-            android:tint="#FFFFFF" />
-    </LinearLayout>
-
-    <TextView
-        android:id="@+id/recordTimer"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_gravity="top|center_horizontal"
-        android:layout_marginTop="84dp"
-        android:shadowColor="#99000000"
-        android:shadowDx="0"
-        android:shadowDy="1"
-        android:shadowRadius="6"
-        android:text="● 00:00"
-        android:textColor="#FF453A"
-        android:textSize="15sp"
-        android:textStyle="bold"
-        android:visibility="gone" />
-
-    <ImageView
-        android:id="@+id/focusRing"
-        android:layout_width="72dp"
-        android:layout_height="72dp"
-        android:src="@drawable/ic_focus"
-        android:visibility="gone" />
-
-    <!-- Zoom (slider muncul saat chip diklik), lalu pilihan mode di bawahnya -->
-    <LinearLayout
-        android:id="@+id/bottomStack"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_gravity="bottom|center_horizontal"
-        android:layout_marginBottom="136dp"
-        android:gravity="center_horizontal"
-        android:orientation="vertical">
-
-        <com.google.android.material.slider.Slider
-            android:id="@+id/zoomSlider"
-            android:layout_width="260dp"
-            android:layout_height="wrap_content"
-            android:visibility="gone" />
+        android:layout_gravity="top"
+        android:fitsSystemWindows="true">
 
         <LinearLayout
-            android:id="@+id/zoomList"
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:gravity="center"
+            android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingHorizontal="6dp"
-            android:paddingVertical="4dp" />
+            android:paddingHorizontal="16dp"
+            android:paddingVertical="10dp">
 
-        <FrameLayout
-            android:id="@+id/modeRow"
-            android:layout_width="192dp"
-            android:layout_height="40dp"
-            android:layout_marginTop="10dp">
+            <TextView
+                android:id="@+id/tvTitle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/app_name"
+                android:textColor="@color/white"
+                android:textSize="18sp"
+                android:textStyle="bold" />
 
-            <!-- Indikator pill yang meluncur saat pindah mode -->
-            <View
-                android:id="@+id/modeIndicator"
-                android:layout_width="96dp"
-                android:layout_height="34dp"
-                android:layout_gravity="center_vertical|start"
-                android:layout_marginStart="3dp" />
+            <com.sally.sallycam.RoundButton
+                android:id="@+id/btnRatio"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:contentDescription="@string/ratio"
+                android:src="@drawable/ic_ratio" />
+        </LinearLayout>
+    </com.sally.blur.BlurView>
 
-            <LinearLayout
-                android:id="@+id/modeLabels"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:id="@+id/modePhoto"
-                    android:layout_width="96dp"
-                    android:layout_height="match_parent"
-                    android:gravity="center"
-                    android:text="FOTO"
-                    android:textColor="#FFD60A"
-                    android:textSize="13sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/modeVideo"
-                    android:layout_width="96dp"
-                    android:layout_height="match_parent"
-                    android:gravity="center"
-                    android:text="VIDEO"
-                    android:textColor="#B3FFFFFF"
-                    android:textSize="13sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
-        </FrameLayout>
-    </LinearLayout>
-
-    <!-- Toolbar bawah: full width, blur dirender di GL. Thumbnail di kanan bawah -->
-    <LinearLayout
+    <com.sally.blur.BlurView
         android:id="@+id/bottomBar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingTop="14dp"
-        android:paddingBottom="26dp">
-
-        <FrameLayout
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1">
-
-            <ImageButton
-                android:id="@+id/btnSwitch"
-                android:layout_width="52dp"
-                android:layout_height="52dp"
-                android:layout_gravity="center"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Ganti kamera"
-                android:padding="12dp"
-                android:scaleType="fitCenter"
-                android:src="@drawable/ic_switch_camera"
-                android:tint="#FFFFFF" />
-        </FrameLayout>
-
-        <ImageButton
-            android:id="@+id/btnShutter"
-            android:layout_width="80dp"
-            android:layout_height="80dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Ambil foto atau rekam"
-            android:padding="0dp"
-            android:scaleType="fitCenter"
-            android:src="@drawable/ic_shutter" />
-
-        <FrameLayout
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1">
-
-            <ImageView
-                android:id="@+id/btnThumb"
-                android:layout_width="56dp"
-                android:layout_height="56dp"
-                android:layout_gravity="center"
-                android:contentDescription="Lihat semua hasil"
-                android:scaleType="centerCrop" />
-        </FrameLayout>
-    </LinearLayout>
-
-    <!-- Toast custom: pill blur di atas preview -->
-    <TextView
-        android:id="@+id/toastView"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_gravity="top|center_horizontal"
-        android:layout_marginTop="140dp"
-        android:gravity="center"
-        android:paddingHorizontal="22dp"
-        android:paddingVertical="12dp"
-        android:textColor="#FFFFFFFF"
-        android:textSize="14sp"
-        android:textStyle="bold"
-        android:visibility="gone" />
-
-    <!-- Dialog & popup custom: scrim + kartu blur -->
-    <FrameLayout
-        android:id="@+id/overlay"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:background="#66000000"
-        android:clickable="true"
-        android:focusable="true"
-        android:visibility="gone">
+        android:fitsSystemWindows="true">
 
         <LinearLayout
-            android:id="@+id/dialogCard"
-            android:layout_width="300dp"
-            android:layout_height="wrap_content"
-            android:layout_gravity="center"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center_horizontal"
-            android:orientation="vertical"
-            android:padding="24dp">
-
-            <TextView
-                android:id="@+id/dialogTitle"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:textColor="#FFFFFFFF"
-                android:textSize="18sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/dialogMessage"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:gravity="center"
-                android:textColor="#E6FFFFFF"
-                android:textSize="15sp"
-                android:visibility="gone" />
-
-            <LinearLayout
-                android:id="@+id/dialogOptions"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:orientation="vertical"
-                android:visibility="gone" />
-
-            <LinearLayout
-                android:id="@+id/customPanel"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
-                android:gravity="center_vertical"
-                android:orientation="vertical"
-                android:visibility="gone">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <EditText
-                        android:id="@+id/customW"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:background="@null"
-                        android:gravity="center"
-                        android:hint="Lebar"
-                        android:inputType="numberDecimal"
-                        android:textColor="#FFFFFFFF"
-                        android:textColorHint="#80FFFFFF"
-                        android:textSize="18sp" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:paddingHorizontal="8dp"
-                        android:text=":"
-                        android:textColor="#FFFFFFFF"
-                        android:textSize="18sp" />
-
-                    <EditText
-                        android:id="@+id/customH"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:background="@null"
-                        android:gravity="center"
-                        android:hint="Tinggi"
-                        android:inputType="numberDecimal"
-                        android:textColor="#FFFFFFFF"
-                        android:textColorHint="#80FFFFFF"
-                        android:textSize="18sp" />
-                </LinearLayout>
-
-                <TextView
-                    android:id="@+id/customApply"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_gravity="center_horizontal"
-                    android:layout_marginTop="12dp"
-                    android:paddingHorizontal="16dp"
-                    android:paddingVertical="8dp"
-                    android:text="Terapkan"
-                    android:textColor="#FFD60A"
-                    android:textSize="16sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
-
-            <TextView
-                android:id="@+id/dialogButton"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_gravity="center_horizontal"
-                android:layout_marginTop="16dp"
-                android:paddingHorizontal="16dp"
-                android:paddingVertical="8dp"
-                android:text="OK"
-                android:textColor="#FFD60A"
-                android:textSize="16sp"
-                android:textStyle="bold"
-                android:visibility="gone" />
-        </LinearLayout>
-    </FrameLayout>
-
-    <!-- Viewer semua hasil di folder SallyCam: geser kiri/kanan untuk pindah -->
-    <FrameLayout
-        android:id="@+id/viewer"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:background="#FF000000"
-        android:clickable="true"
-        android:focusable="true"
-        android:visibility="gone">
-
-        <androidx.viewpager2.widget.ViewPager2
-            android:id="@+id/viewerPager"
             android:layout_width="match_parent"
-            android:layout_height="match_parent" />
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:paddingVertical="20dp">
 
-        <ImageButton
-            android:id="@+id/viewerClose"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:layout_gravity="top|end"
-            android:layout_marginTop="40dp"
-            android:layout_marginEnd="12dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Tutup"
-            android:padding="12dp"
-            android:scaleType="fitCenter"
-            android:src="@drawable/ic_close" />
-    </FrameLayout>
+            <com.sally.sallycam.RoundButton
+                android:id="@+id/btnMode"
+                android:layout_width="52dp"
+                android:layout_height="52dp"
+                android:contentDescription="@string/mode"
+                android:src="@drawable/ic_photo" />
+
+            <com.sally.sallycam.ShutterButton
+                android:id="@+id/shutter"
+                android:layout_width="84dp"
+                android:layout_height="84dp"
+                android:layout_marginHorizontal="36dp"
+                android:contentDescription="@string/shutter" />
+
+            <com.sally.sallycam.RoundButton
+                android:id="@+id/btnFlip"
+                android:layout_width="52dp"
+                android:layout_height="52dp"
+                android:contentDescription="@string/flip"
+                android:src="@drawable/ic_flip" />
+        </LinearLayout>
+    </com.sally.blur.BlurView>
 </FrameLayout>
