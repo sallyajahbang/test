@@ -16,12 +16,15 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      # ubuntu-latest sudah punya Android SDK (ANDROID_HOME).
-      # Tidak perlu android-actions/setup-android, yang gagal menjalankan "sdkmanager tools".
+      # ubuntu-latest sudah punya Android SDK, tapi sdkmanager tidak ada di PATH.
+      # Cari sdkmanager dari cmdline-tools terbaru di dalam SDK.
       - name: Install NDK and CMake
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager --install "ndk;26.1.10909125" "cmake;3.22.1"
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)"
+          echo "Using $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" --install "ndk;26.1.10909125" "cmake;3.22.1"
 
       - uses: gradle/actions/setup-gradle@v4
         with:
