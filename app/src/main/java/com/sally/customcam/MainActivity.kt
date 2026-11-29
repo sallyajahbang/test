@@ -280,7 +280,7 @@ class MainActivity : AppCompatActivity() {
         binding.viewerPager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
             override fun onPageSelected(position: Int) {
                 viewerPos = position
-                viewerAdapter.live.forEach { it.select(it.position == position) }
+                viewerAdapter.live.forEach { it.select(it.pagePos == position) }
             }
         })
         binding.viewerClose.setOnClickListener { closeViewer() }
@@ -1237,7 +1237,7 @@ class MainActivity : AppCompatActivity() {
         binding.viewer.visibility = View.VISIBLE
         binding.viewer.animate().alpha(1f).setDuration(220).start()
         binding.viewerPager.post {
-            viewerAdapter.live.forEach { it.select(it.position == index) }
+            viewerAdapter.live.forEach { it.select(it.pagePos == index) }
         }
     }
 
@@ -1284,7 +1284,7 @@ class MainActivity : AppCompatActivity() {
         private var prepared = false
         private var wantPlay = false
 
-        var position = -1
+        var pagePos = -1
             private set
 
         private val tick = object : Runnable {
@@ -1339,7 +1339,7 @@ class MainActivity : AppCompatActivity() {
 
         fun bind(item: MediaItem, pos: Int) {
             release()
-            position = pos
+            pagePos = pos
             boundUri = item.uri
             isVideo = item.isVideo
             // Video di halaman yang sedang dibuka langsung diputar begitu siap
