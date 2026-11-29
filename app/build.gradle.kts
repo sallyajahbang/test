@@ -30,6 +30,7 @@ android {
         externalNativeBuild {
             cmake {
                 cppFlags += "-std=c++17"
+                arguments += "-DOPENSSL_ANDROID_ROOT=${rootProject.projectDir.resolve("openssl-android").absolutePath}"
             }
         }
     }

@@ -6,10 +6,14 @@ on:
   pull_request:
   workflow_dispatch:
 
+env:
+  OPENSSL_VERSION: "3.3.2"
+  NDK_VERSION: "26.1.10909125"
+
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,7 +28,34 @@ jobs:
         run: |
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMANAGER" --licenses >/dev/null
-          "$SDKMANAGER" "ndk;26.1.10909125" "cmake;3.22.1"
+          "$SDKMANAGER" "ndk;${NDK_VERSION}" "cmake;3.22.1"
+
+      - name: Cache OpenSSL for Android
+        id: openssl-cache
+        uses: actions/cache@v4
+        with:
+          path: openssl-android
+          key: openssl-android-${{ env.OPENSSL_VERSION }}-ndk${{ env.NDK_VERSION }}
+
+      - name: Build OpenSSL for Android
+        if: steps.openssl-cache.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL "https://www.openssl.org/source/openssl-${OPENSSL_VERSION}.tar.gz" -o openssl.tar.gz
+          tar xzf openssl.tar.gz
+          cd "openssl-${OPENSSL_VERSION}"
+          export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/${NDK_VERSION}"
+          export ANDROID_NDK_HOME="$ANDROID_NDK_ROOT"
+          export PATH="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+          for pair in arm64-v8a:android-arm64 x86_64:android-x86_64; do
+            abi="${pair%%:*}"
+            target="${pair##*:}"
+            make distclean >/dev/null 2>&1 || true
+            ./Configure "$target" -D__ANDROID_API__=24 no-shared no-tests \
+              --prefix="$GITHUB_WORKSPACE/openssl-android/$abi" \
+              --openssldir="$GITHUB_WORKSPACE/openssl-android/$abi/ssl"
+            make -j"$(nproc)" build_libs
+            make install_dev
+          done
 
       - uses: gradle/actions/setup-gradle@v4
         with:

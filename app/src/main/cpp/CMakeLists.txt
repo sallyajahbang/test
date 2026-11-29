@@ -4,8 +4,15 @@ project(tgbridge CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# Build TDLib dari submodule. Cek nama target di td/CMakeLists.txt
-# jika versi submodule kamu berbeda.
+# OpenSSL di-build oleh workflow per ABI di folder OPENSSL_ANDROID_ROOT/<abi>
+if(NOT DEFINED OPENSSL_ANDROID_ROOT)
+    message(FATAL_ERROR "OPENSSL_ANDROID_ROOT belum diset")
+endif()
+set(OPENSSL_ROOT_DIR "${OPENSSL_ANDROID_ROOT}/${ANDROID_ABI}")
+set(OPENSSL_USE_STATIC_LIBS TRUE)
+find_package(OpenSSL REQUIRED)
+
+# Build TDLib dari submodule
 add_subdirectory(td EXCLUDE_FROM_ALL)
 
 add_library(tgbridge SHARED td_bridge.cpp)
