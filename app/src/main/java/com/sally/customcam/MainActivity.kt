@@ -64,6 +64,9 @@ import kotlin.math.atan
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+/** Rasio sensor dasar untuk stream kamera. Rasio pilihan pengguna dibuat dengan crop, jadi kamera tidak dibuka ulang. */
+private const val BASE_SENSOR_RATIO = 4f / 3f
+
 class MainActivity : AppCompatActivity() {
 
     private enum class Mode { PHOTO, VIDEO }
@@ -107,6 +110,11 @@ class MainActivity : AppCompatActivity() {
     private var upscaleOn = false
     /** Lebar maksimum stream preview. Lebih besar = zoom lebih tajam. Turun ke 1920 jika perangkat menolak. */
     private var previewMaxWidth = 3840
+    /** Zoom minimum (0.5 jika ada lensa ultra-wide di kamera logis). */
+    private var minZoom = 1f
+    private var supportsOis = false
+    private var supportsHqNr = false
+    private var supportsHqEdge = false
     private lateinit var stabilizer: Stabilizer
 
     private var lastMediaUri: Uri? = null
@@ -123,7 +131,7 @@ class MainActivity : AppCompatActivity() {
         AspectOption("3:2", 3f / 2f),
         AspectOption("18:9", 2f)
     )
-    private val zoomPresets = listOf(1f, 2f, 3f, 5f, 10f)
+    private val zoomPresets = listOf(0.5f, 1f, 2f, 3f, 5f, 10f)
     private val filterNames = arrayOf("None", "Grayscale", "Warm", "Contrast")
     private val optionRows = mutableListOf<TextView>()
 
@@ -208,6 +216,9 @@ class MainActivity : AppCompatActivity() {
         binding.glPreview.setRenderer(renderer)
         stabilizer = Stabilizer(this)
         renderer.stabilizer = stabilizer
+        // Stabilizer aktif secara default bila perangkat punya giroskop
+        renderer.stabEnabled = stabilizer.available
+        binding.btnStab.alpha = if (stabilizer.available) 1f else 0.5f
         binding.glPreview.renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
 
         binding.glPreview.setOnTouchListener { _, event ->
@@ -363,6 +374,10 @@ class MainActivity : AppCompatActivity() {
         useZoomRatio = zoomRange != null
         maxZoom = if (zoomRange != null) min(zoomRange.upper, 8f)
         else min(chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f, 8f)
+        // Di kamera logis (multi-lensa), zoom di bawah 1x berpindah ke lensa ultra-wide secara otomatis
+        minZoom = zoomRange?.lower ?: 1f
+
+        readCameraCapabilities(chars)
 
         // Sudut pandang sensor (rad), dipakai stabilizer untuk mengubah sudut menjadi geser gambar
         val physical = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
@@ -373,7 +388,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return
-        val ratio = aspectOption.ratio
+        // Stream kamera memakai rasio sensor dasar. Rasio pilihan diterapkan lewat crop di renderer.
+        val ratio = BASE_SENSOR_RATIO
+        renderer.targetAspect = aspectOption.ratio
         val previewSize = pickSize(
             map.getOutputSizes(SurfaceTexture::class.java) ?: emptyArray(), ratio, previewMaxWidth
         ) ?: Size(1280, 720)
@@ -449,6 +466,7 @@ class MainActivity : AppCompatActivity() {
                 set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
                 set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
                 set(CaptureRequest.FLASH_MODE, flashMode())
+                if (supportsOis) set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, oisMode())
                 applyZoomTo(this, zoomRatio)
             }
             previewBuilder = builder
@@ -546,8 +564,9 @@ class MainActivity : AppCompatActivity() {
     /** Crop sensor dengan rasio sama dengan preview, dipakai bila zoom lewat crop. */
     private fun computeCrop(zoom: Float): Rect? {
         val area = activeArray ?: return null
-        val maxW = area.width() / zoom
-        val maxH = area.height() / zoom
+        val zz = if (zoom < 1f) 1f else zoom
+        val maxW = area.width() / zz
+        val maxH = area.height() / zz
         val w: Float
         val h: Float
         if (maxW / maxH > previewAspect) {
@@ -577,7 +596,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setZoomTarget(z: Float) {
-        zoomTarget = z.coerceIn(1f, maxZoom)
+        zoomTarget = z.coerceIn(minZoom, maxZoom)
         updateZoomChips()
         scheduleZoomFrame()
     }
@@ -620,9 +639,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun buildZoomChips() {
         binding.zoomList.removeAllViews()
-        zoomPresets.filter { it <= maxZoom + 0.01f }.forEach { preset ->
+        zoomPresets.filter { it >= minZoom - 0.01f && it <= maxZoom + 0.01f }.forEach { preset ->
             val chip = TextView(this).apply {
-                text = "${preset.toInt()}x"
+                text = if (preset < 1f) "0.5x" else "${preset.toInt()}x"
                 textSize = 14f
                 setPadding(dp(14), dp(8), dp(14), dp(8))
                 tag = preset
@@ -684,7 +703,20 @@ class MainActivity : AppCompatActivity() {
         }
         renderer.stabEnabled = !renderer.stabEnabled
         binding.btnStab.alpha = if (renderer.stabEnabled) 1f else 0.5f
-        toast(if (renderer.stabEnabled) "Stabilizer video aktif" else "Stabilizer nonaktif")
+        toast(if (renderer.stabEnabled) "Stabilizer aktif" else "Stabilizer nonaktif")
+        // OIS (lensa) menangani getaran secara realtime, di preview maupun video
+        if (supportsOis) {
+            bgHandler.post {
+                val builder = previewBuilder ?: return@post
+                val session = captureSession ?: return@post
+                builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, oisMode())
+                try {
+                    session.setRepeatingRequest(builder.build(), null, bgHandler)
+                } catch (e: Exception) {
+                    // sesi sedang ditutup, abaikan
+                }
+            }
+        }
     }
 
     private fun toggleUpscale() {
@@ -816,7 +848,8 @@ class MainActivity : AppCompatActivity() {
         hideOverlay()
         if (option.ratio == aspectOption.ratio) return
         aspectOption = option
-        reopenWithFade { }
+        // Tanpa membuka ulang kamera: renderer menganimasikan rasio dan crop
+        renderer.targetAspect = option.ratio
     }
 
     private fun showOverlay() {
@@ -936,6 +969,9 @@ class MainActivity : AppCompatActivity() {
                 addTarget(reader.surface)
                 set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
                 set(CaptureRequest.FLASH_MODE, flashMode())
+                // Noise reduction & edge kualitas tinggi untuk foto (hanya bila didukung perangkat)
+                if (supportsHqNr) set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY)
+                if (supportsHqEdge) set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_HIGH_QUALITY)
                 applyZoomTo(this, zoomRatio)
             }
             session.capture(request.build(), null, bgHandler)
@@ -1256,6 +1292,36 @@ class MainActivity : AppCompatActivity() {
 
     // ---------- Pemrosesan foto ----------
 
+    private fun oisMode(): Int =
+        if (renderer.stabEnabled) CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
+        else CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF
+
+    /** Crop tengah ke rasio tujuan. Mengembalikan sumber bila rasionya sudah sama. */
+    private fun cropToAspect(src: Bitmap, aspect: Float): Bitmap {
+        val w = src.width
+        val h = src.height
+        val srcAspect = w.toFloat() / h
+        if (abs(srcAspect - aspect) < 0.002f) return src
+        return if (srcAspect > aspect) {
+            val nw = (h * aspect).roundToInt().coerceIn(1, w)
+            Bitmap.createBitmap(src, (w - nw) / 2, 0, nw, h)
+        } else {
+            val nh = (w / aspect).roundToInt().coerceIn(1, h)
+            Bitmap.createBitmap(src, 0, (h - nh) / 2, w, nh)
+        }
+    }
+
+    /** Simpan kemampuan OIS dan noise reduction kamera ini. */
+    private fun readCameraCapabilities(chars: CameraCharacteristics) {
+        supportsOis = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
+            ?.contains(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON) == true
+        supportsHqNr = chars.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)
+            ?.contains(CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY) == true
+        supportsHqEdge = chars.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES)
+            ?.contains(CaptureRequest.EDGE_MODE_HIGH_QUALITY) == true
+        renderer.hasOis = supportsOis
+    }
+
     private fun processImage(image: Image) {
         val buffer = image.planes[0].buffer
         val bytes = ByteArray(buffer.remaining()).also { buffer.get(it) }
@@ -1265,7 +1331,10 @@ class MainActivity : AppCompatActivity() {
         val oriented = applyOrientation(decoded)
         decoded.recycle()
 
-        val mutable = oriented.copy(Bitmap.Config.ARGB_8888, true)
+        // Crop ke rasio pilihan (tengah), karena stream kamera memakai rasio sensor dasar
+        val cropped = cropToAspect(oriented, renderer.photoAspect())
+        val mutable = cropped.copy(Bitmap.Config.ARGB_8888, true)
+        if (cropped !== oriented) cropped.recycle()
         oriented.recycle()
 
         // Filter, bokeh, dan penajaman zoom diproses di C++ (native), urutannya sama dengan preview & video
@@ -1277,7 +1346,8 @@ class MainActivity : AppCompatActivity() {
             renderer.bokehEnabled,
             focus[0],
             focus[1],
-            CameraRenderer.zoomSharpen(renderer.zoom)
+            // Penajaman foto dibuat lebih ringan agar noise tidak ikut menonjol
+            CameraRenderer.zoomSharpen(renderer.zoom) * 0.5f
         )
 
         val uri = saveBitmap(mutable)

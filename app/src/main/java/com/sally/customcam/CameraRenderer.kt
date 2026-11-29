@@ -18,8 +18,10 @@ import com.sally.blurkit.GlUtil
 import com.sally.blurkit.RealtimeBlur
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
+import kotlin.math.abs
 import kotlin.math.atan
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -60,10 +62,19 @@ class CameraRenderer(
     /** Sudut pandang sensor (rad) dari karakteristik kamera; nilai awal bila tidak tersedia. */
     @Volatile var fovSensorW: Float = 1.2f
     @Volatile var fovSensorH: Float = 0.9f
+    /** Rasio tujuan (landscape, w/h) dari pilihan pengguna. Berubah halus, tanpa membuka ulang kamera. */
+    @Volatile var targetAspect: Float = 4f / 3f
+    /** Apakah perangkat punya OIS (stabilisasi optik) di kamera ini. */
+    @Volatile var hasOis: Boolean = false
     private val stabRot = floatArrayOf(1f, 0f, 0f, 1f)
     private val stabOffset = floatArrayOf(0f, 0f)
     private var frameStabScale = 1f
     private var lastStabNs = 0L
+    // Animasi rasio dan crop buffer kamera ke rasio tampilan
+    private var curAspect = 0f
+    private var lastAspectNs = 0L
+    private var cropX = 1f
+    private var cropY = 1f
 
     /** Kecerahan keseluruhan, dipakai untuk transisi ganti lensa (0 = hitam, 1 = normal). */
     @Volatile var fade: Float = 1f
@@ -194,8 +205,9 @@ class CameraRenderer(
 
         st.updateTexImage()
         st.getTransformMatrix(stMatrix)
-        // Stabilisasi dihitung sekali di sini; preview dan encoder memakai hasil yang sama
+        // Stabilisasi dan rasio dihitung sekali di sini; preview dan encoder memakai hasil yang sama
         updateStab()
+        updateAspect()
 
         // 1) Preview: kamera -> scene (stabilisasi + penajaman zoom), lalu tampil dengan bokeh + blur toolbar
         val fit = fitRect(viewW, viewH, previewShift)
@@ -359,6 +371,7 @@ class CameraRenderer(
         glUniformMatrix2fv(shader.loc("uStabRot"), 1, false, stabRotM, 0)
         glUniform2f(shader.loc("uStabOffset"), stabOff[0], stabOff[1])
         glUniform1f(shader.loc("uStabScale"), stabScale)
+        glUniform2f(shader.loc("uCrop"), cropX, cropY)
         glUniform2f(shader.loc("uTexel"), 1f / bufW, 1f / bufH)
         glUniform1f(shader.loc("uSharpen"), sharpen)
         GlUtil.drawFullQuad(shader.aPosition, shader.aTexCoord)
@@ -375,7 +388,8 @@ class CameraRenderer(
         lastStabNs = now
 
         val s = stabilizer
-        if (!stabEnabled || s == null || !s.available) {
+        // Dengan OIS, getaran sudah ditangani lensa; koreksi digital dimatikan kecuali DIGITAL_WITH_OIS
+        if (!stabEnabled || s == null || !s.available || (hasOis && !DIGITAL_WITH_OIS)) {
             stabRot[0] = 1f; stabRot[1] = 0f; stabRot[2] = 0f; stabRot[3] = 1f
             stabOffset[0] = 0f; stabOffset[1] = 0f
             frameStabScale = 1f
@@ -396,6 +410,46 @@ class CameraRenderer(
         val sr = sin(c[2].toDouble()).toFloat()
         stabRot[0] = cr; stabRot[1] = sr; stabRot[2] = -sr; stabRot[3] = cr
         frameStabScale = STAB_SCALE
+    }
+
+    /** Rasio tampilan tujuan, sudah memperhitungkan orientasi (potret = dibalik). */
+    private fun displayTargetAspect(): Float = if (isContentPortrait()) 1f / targetAspect else targetAspect
+
+    /** Rasio foto (sudah berorientasi) untuk crop di MainActivity. */
+    fun photoAspect(): Float = displayTargetAspect()
+
+    /** Rasio konten buffer kamera setelah rotasi layar. */
+    private fun contentBufAspect(): Float {
+        val total = totalRotation(sensorOrientation, displayDegrees, mirror)
+        val rotated = total == 90 || total == 270
+        return if (rotated) bufH.toFloat() / bufW else bufW.toFloat() / bufH
+    }
+
+    /**
+     * Rasio tampilan mengejar target tiap frame, lalu buffer kamera di-crop ke rasio itu.
+     * Kamera tidak dibuka ulang, jadi pergantian rasio tetap halus.
+     */
+    private fun updateAspect() {
+        val target = displayTargetAspect()
+        val now = System.nanoTime()
+        val dt = if (lastAspectNs == 0L) 1f / 30f else ((now - lastAspectNs) * 1e-9f).coerceIn(0.001f, 0.1f)
+        lastAspectNs = now
+        if (curAspect <= 0f) curAspect = target
+        val diff = target - curAspect
+        if (abs(diff) > 0.0005f) {
+            curAspect += diff * (1f - exp(-dt / ASPECT_TAU))
+            glView.requestRender() // terus render selama animasi berjalan
+        } else {
+            curAspect = target
+        }
+        val contentBuf = contentBufAspect()
+        if (curAspect < contentBuf) {
+            cropX = curAspect / contentBuf
+            cropY = 1f
+        } else {
+            cropX = 1f
+            cropY = contentBuf / curAspect
+        }
     }
 
     /** Sudut pandang efektif setelah zoom digital: 2 * atan(tan(fov/2) / zoom). */
@@ -474,11 +528,8 @@ class CameraRenderer(
      * lalu digeser ke atas sebesar [shift] dari tinggi.
      */
     private fun fitRect(dstW: Int, dstH: Int, shift: Float): IntArray {
-        val total = totalRotation(sensorOrientation, displayDegrees, mirror)
-        val rotated = total == 90 || total == 270
-        val contentW = if (rotated) bufH else bufW
-        val contentH = if (rotated) bufW else bufH
-        val aspect = contentW.toFloat() / contentH
+        // Rasio tampilan yang sedang dianimasikan (sudah berupa hasil crop buffer)
+        val aspect = if (curAspect > 0f) curAspect else displayTargetAspect()
 
         val w: Int
         val h: Int
@@ -521,6 +572,12 @@ class CameraRenderer(
         private const val STAB_SCALE = 1.15f
         private const val STAB_MAX = 0.06f
 
+        /** Konstanta waktu animasi rasio (detik). */
+        private const val ASPECT_TAU = 0.12f
+
+        /** Ubah ke true jika ingin koreksi digital tetap jalan bersama OIS (bisa tumpang tindih). */
+        const val DIGITAL_WITH_OIS = false
+
         private val VS_CAMERA = """
             attribute vec4 aPosition;
             attribute vec2 aTexCoord;
@@ -530,12 +587,14 @@ class CameraRenderer(
             uniform mat2 uStabRot;
             uniform vec2 uStabOffset;
             uniform float uStabScale;
+            uniform vec2 uCrop;
             varying vec2 vTexCoord;
             void main() {
                 gl_Position = aPosition;
                 vec2 q = aTexCoord;
                 if (uMirror > 0.5) q.x = 1.0 - q.x;
                 q = uRot * (q - 0.5) + 0.5;
+                q = (q - 0.5) * uCrop + 0.5;
                 q = uStabRot * ((q - 0.5) / uStabScale) + 0.5 + uStabOffset;
                 vTexCoord = (uSTMatrix * vec4(q, 0.0, 1.0)).xy;
             }
