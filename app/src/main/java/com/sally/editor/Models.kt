@@ -12,6 +12,12 @@ enum class AspectRatio(val label: String, val w: Int, val h: Int) {
 
 val FPS_OPTIONS = listOf(24, 30, 60)
 
+enum class MediaType(val label: String) {
+    VIDEO("Video"),
+    IMAGE("Gambar"),
+    AUDIO("Audio")
+}
+
 // Urutan enum harus sama dengan uniform di shader (GlPreview.kt)
 enum class EffectKind(
     val label: String,
@@ -38,6 +44,7 @@ data class Clip(
     val durationMs: Long,
     val width: Int,
     val height: Int,
+    val kind: MediaType = MediaType.VIDEO,
     val effects: Map<EffectKind, Float> = emptyMap()
 ) {
     val endMs: Long get() = startMs + durationMs
@@ -46,6 +53,7 @@ data class Clip(
 data class Layer(
     val id: String,
     val name: String,
+    val type: MediaType,
     val visible: Boolean = true,
     val clips: List<Clip> = emptyList()
 )

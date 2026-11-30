@@ -1,10 +1,12 @@
 package com.sally.editor
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
+import android.opengl.GLUtils
 import android.util.Log
 import android.view.Surface
 import java.nio.ByteBuffer
@@ -39,21 +41,20 @@ class VideoRenderer(
 ) : GLSurfaceView.Renderer, SurfaceTexture.OnFrameAvailableListener {
 
     @Volatile var active: Boolean = false
+    @Volatile var imageMode: Boolean = false
+    @Volatile var image: Bitmap? = null
     @Volatile var videoW: Float = 16f
     @Volatile var videoH: Float = 9f
     @Volatile var params: FloatArray = effectArray(null)
 
     private var viewW = 1
     private var viewH = 1
-    private var texId = 0
+    private var oesTex = 0
+    private var imgTex = 0
+    private var uploaded: Bitmap? = null
     private var texture: SurfaceTexture? = null
-    private var program = 0
-    private var aPos = 0
-    private var aTex = 0
-    private var uTex = 0
-    private var uMatrix = 0
-    private var uScale = 0
-    private val uEffects = IntArray(UNIFORM_NAMES.size)
+    private var videoProg: GlProgram? = null
+    private var imageProg: GlProgram? = null
     private val stMatrix = FloatArray(16)
     private val vertices: FloatBuffer = ByteBuffer.allocateDirect(QUAD.size * 4)
         .order(ByteOrder.nativeOrder())
@@ -62,26 +63,13 @@ class VideoRenderer(
         .also { it.position(0) }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
-        val ids = IntArray(1)
-        GLES20.glGenTextures(1, ids, 0)
-        texId = ids[0]
-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId)
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        oesTex = makeTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES)
+        imgTex = makeTexture(GLES20.GL_TEXTURE_2D)
+        uploaded = null
+        videoProg = GlProgram(buildProgram(VERTEX_SHADER, fragmentShader(true)))
+        imageProg = GlProgram(buildProgram(VERTEX_SHADER, fragmentShader(false)))
 
-        program = buildProgram()
-        aPos = GLES20.glGetAttribLocation(program, "aPosition")
-        aTex = GLES20.glGetAttribLocation(program, "aTexCoord")
-        uMatrix = GLES20.glGetUniformLocation(program, "uSTMatrix")
-        uScale = GLES20.glGetUniformLocation(program, "uScale")
-        uTex = GLES20.glGetUniformLocation(program, "uTexture")
-        for (i in uEffects.indices) {
-            uEffects[i] = GLES20.glGetUniformLocation(program, UNIFORM_NAMES[i])
-        }
-
-        val st = SurfaceTexture(texId)
+        val st = SurfaceTexture(oesTex)
         st.setOnFrameAvailableListener(this)
         texture = st
         onSurfaceReady(Surface(st))
@@ -96,44 +84,61 @@ class VideoRenderer(
     override fun onDrawFrame(gl: GL10?) {
         GLES20.glClearColor(0f, 0f, 0f, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-
-        val st = texture ?: return
         if (!active) return
 
-        st.updateTexImage()
-        st.getTransformMatrix(stMatrix)
+        val prog: GlProgram
+        val matrix: FloatArray
+        if (imageMode) {
+            val img = image ?: return
+            prog = imageProg ?: return
+            if (img !== uploaded) {
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, imgTex)
+                GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, img, 0)
+                uploaded = img
+            }
+            GLES20.glUseProgram(prog.id)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, imgTex)
+            matrix = IMAGE_MATRIX
+        } else {
+            val st = texture ?: return
+            prog = videoProg ?: return
+            st.updateTexImage()
+            st.getTransformMatrix(stMatrix)
+            GLES20.glUseProgram(prog.id)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex)
+            matrix = stMatrix
+        }
 
-        GLES20.glUseProgram(program)
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId)
-        GLES20.glUniform1i(uTex, 0)
-        GLES20.glUniformMatrix4fv(uMatrix, 1, false, stMatrix, 0)
+        GLES20.glUniform1i(prog.uTex, 0)
+        GLES20.glUniformMatrix4fv(prog.uMatrix, 1, false, matrix, 0)
 
-        // Letterbox: sesuaikan skala quad agar aspect video tidak gepeng
-        val videoAspect = videoW / videoH
+        // Letterbox: sesuaikan skala quad agar aspect media tidak gepeng
+        val mediaAspect = videoW / videoH
         val viewAspect = viewW.toFloat() / viewH.toFloat()
         val sx: Float
         val sy: Float
-        if (videoAspect > viewAspect) {
+        if (mediaAspect > viewAspect) {
             sx = 1f
-            sy = viewAspect / videoAspect
+            sy = viewAspect / mediaAspect
         } else {
-            sx = videoAspect / viewAspect
+            sx = mediaAspect / viewAspect
             sy = 1f
         }
-        GLES20.glUniform2f(uScale, sx, sy)
+        GLES20.glUniform2f(prog.uScale, sx, sy)
 
         val p = params
-        for (i in uEffects.indices) {
-            GLES20.glUniform1f(uEffects[i], p[i])
+        for (i in prog.uEffects.indices) {
+            GLES20.glUniform1f(prog.uEffects[i], p[i])
         }
 
         vertices.position(0)
-        GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, vertices)
-        GLES20.glEnableVertexAttribArray(aPos)
+        GLES20.glVertexAttribPointer(prog.aPos, 2, GLES20.GL_FLOAT, false, 16, vertices)
+        GLES20.glEnableVertexAttribArray(prog.aPos)
         vertices.position(2)
-        GLES20.glVertexAttribPointer(aTex, 2, GLES20.GL_FLOAT, false, 16, vertices)
-        GLES20.glEnableVertexAttribArray(aTex)
+        GLES20.glVertexAttribPointer(prog.aTex, 2, GLES20.GL_FLOAT, false, 16, vertices)
+        GLES20.glEnableVertexAttribArray(prog.aTex)
 
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
@@ -142,41 +147,79 @@ class VideoRenderer(
         onFrame()
     }
 
-    private fun buildProgram(): Int {
-        val vs = compile(GLES20.GL_VERTEX_SHADER, VERTEX_SHADER)
-        val fs = compile(GLES20.GL_FRAGMENT_SHADER, FRAGMENT_SHADER)
-        val prog = GLES20.glCreateProgram()
-        GLES20.glAttachShader(prog, vs)
-        GLES20.glAttachShader(prog, fs)
-        GLES20.glLinkProgram(prog)
-        return prog
+    private fun makeTexture(target: Int): Int {
+        val ids = IntArray(1)
+        GLES20.glGenTextures(1, ids, 0)
+        GLES20.glBindTexture(target, ids[0])
+        GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        return ids[0]
     }
+}
 
-    private fun compile(type: Int, src: String): Int {
-        val shader = GLES20.glCreateShader(type)
-        GLES20.glShaderSource(shader, src)
-        GLES20.glCompileShader(shader)
-        val status = IntArray(1)
-        GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, status, 0)
-        if (status[0] == 0) Log.e("Sally", "Shader error: " + GLES20.glGetShaderInfoLog(shader))
-        return shader
+/** Handle uniform/attribute dari satu program shader. */
+private class GlProgram(val id: Int) {
+    val aPos = GLES20.glGetAttribLocation(id, "aPosition")
+    val aTex = GLES20.glGetAttribLocation(id, "aTexCoord")
+    val uMatrix = GLES20.glGetUniformLocation(id, "uSTMatrix")
+    val uScale = GLES20.glGetUniformLocation(id, "uScale")
+    val uTex = GLES20.glGetUniformLocation(id, "uTexture")
+    val uEffects = IntArray(UNIFORM_NAMES.size) { GLES20.glGetUniformLocation(id, UNIFORM_NAMES[it]) }
+}
+
+private fun buildProgram(vertex: String, fragment: String): Int {
+    val vs = compileShader(GLES20.GL_VERTEX_SHADER, vertex)
+    val fs = compileShader(GLES20.GL_FRAGMENT_SHADER, fragment)
+    val prog = GLES20.glCreateProgram()
+    GLES20.glAttachShader(prog, vs)
+    GLES20.glAttachShader(prog, fs)
+    GLES20.glLinkProgram(prog)
+    return prog
+}
+
+private fun compileShader(type: Int, src: String): Int {
+    val shader = GLES20.glCreateShader(type)
+    GLES20.glShaderSource(shader, src)
+    GLES20.glCompileShader(shader)
+    val status = IntArray(1)
+    GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, status, 0)
+    if (status[0] == 0) Log.e("Sally", "Shader error: " + GLES20.glGetShaderInfoLog(shader))
+    return shader
+}
+
+private fun fragmentShader(oes: Boolean): String {
+    val header = if (oes) {
+        "#extension GL_OES_EGL_image_external : require\nprecision mediump float;\nuniform samplerExternalOES uTexture;\n"
+    } else {
+        "precision mediump float;\nuniform sampler2D uTexture;\n"
     }
+    return header + FRAGMENT_BODY
+}
 
-    companion object {
-        // x, y, u, v
-        private val QUAD = floatArrayOf(
-            -1f, -1f, 0f, 0f,
-             1f, -1f, 1f, 0f,
-            -1f,  1f, 0f, 1f,
-             1f,  1f, 1f, 1f
-        )
+// x, y, u, v
+private val QUAD = floatArrayOf(
+    -1f, -1f, 0f, 0f,
+     1f, -1f, 1f, 0f,
+    -1f,  1f, 0f, 1f,
+     1f,  1f, 1f, 1f
+)
 
-        private val UNIFORM_NAMES = listOf(
-            "uBrightness", "uContrast", "uSaturation", "uWarmth",
-            "uVignette", "uGrayscale", "uInvert"
-        )
+// Gambar diupload dengan baris pertama di atas, jadi V dibalik
+private val IMAGE_MATRIX = floatArrayOf(
+    1f, 0f, 0f, 0f,
+    0f, -1f, 0f, 0f,
+    0f, 0f, 1f, 0f,
+    0f, 1f, 0f, 1f
+)
 
-        private const val VERTEX_SHADER = """
+private val UNIFORM_NAMES = listOf(
+    "uBrightness", "uContrast", "uSaturation", "uWarmth",
+    "uVignette", "uGrayscale", "uInvert"
+)
+
+private const val VERTEX_SHADER = """
 attribute vec4 aPosition;
 attribute vec4 aTexCoord;
 uniform mat4 uSTMatrix;
@@ -188,10 +231,8 @@ void main() {
 }
 """
 
-        private const val FRAGMENT_SHADER = """#extension GL_OES_EGL_image_external : require
-precision mediump float;
+private const val FRAGMENT_BODY = """
 varying vec2 vTex;
-uniform samplerExternalOES uTexture;
 uniform float uBrightness;
 uniform float uContrast;
 uniform float uSaturation;
@@ -213,5 +254,3 @@ void main() {
     gl_FragColor = vec4(clamp(rgb, 0.0, 1.0), 1.0);
 }
 """
-    }
-}

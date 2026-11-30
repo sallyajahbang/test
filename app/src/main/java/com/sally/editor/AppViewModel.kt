@@ -1,6 +1,8 @@
 package com.sally.editor
 
 import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.view.Surface
@@ -20,6 +22,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
+private const val IMAGE_DEFAULT_MS = 5000L
+private val VISUAL_KINDS = setOf(MediaType.VIDEO, MediaType.IMAGE)
+private val AUDIO_KINDS = setOf(MediaType.AUDIO)
+private val ALL_KINDS = setOf(MediaType.VIDEO, MediaType.IMAGE, MediaType.AUDIO)
+
 class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     val projects = mutableStateListOf<Project>()
@@ -34,9 +41,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var playing by mutableStateOf(false)
         private set
+    var previewImage by mutableStateOf<Bitmap?>(null)
+        private set
 
     private val player: ExoPlayer = ExoPlayer.Builder(app).build()
-    private var loadedClipId: String? = null
+    private val audioPlayer: ExoPlayer = ExoPlayer.Builder(app).build()
+    private var loadedVisualId: String? = null
+    private var loadedAudioId: String? = null
+    private var imageClipId: String? = null
 
     val current: Project?
         get() = projects.find { it.id == currentId }
@@ -44,8 +56,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val selectedClip: Clip?
         get() = current?.layers?.flatMap { it.clips }?.find { it.id == selectedClipId }
 
-    val activeClip: Clip?
-        get() = current?.let { activeClipAt(it, playhead) }
+    val activeVisual: Clip?
+        get() = current?.let { findClip(it, playhead, VISUAL_KINDS) }
 
     init {
         viewModelScope.launch {
@@ -94,16 +106,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         playhead = 0L
         selectedLayerId = null
         selectedClipId = null
-        loadedClipId = null
-        player.clearMediaItems()
+        resetPreview()
     }
 
     fun closeProject() {
         playing = false
         player.stop()
         player.clearMediaItems()
-        loadedClipId = null
+        audioPlayer.stop()
+        audioPlayer.clearMediaItems()
+        resetPreview()
         currentId = null
+    }
+
+    private fun resetPreview() {
+        loadedVisualId = null
+        loadedAudioId = null
+        imageClipId = null
+        previewImage = null
+        player.clearMediaItems()
+        audioPlayer.clearMediaItems()
     }
 
     private fun edit(transform: (Project) -> Project) {
@@ -119,13 +141,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ---------- Layer ----------
-
-    fun addLayer() {
-        val p = current ?: return
-        val layer = Layer(UUID.randomUUID().toString(), "Layer ${p.layers.size + 1}")
-        edit { it.copy(layers = listOf(layer) + it.layers) }
-        selectedLayerId = layer.id
-    }
 
     fun selectLayer(id: String) {
         selectedLayerId = id
@@ -157,10 +172,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private data class MediaInfo(val durationMs: Long, val width: Int, val height: Int)
 
-    private fun readInfo(uri: Uri): MediaInfo? {
+    private fun readInfo(uri: Uri, kind: MediaType): MediaInfo? {
+        val app = getApplication<Application>()
+        if (kind == MediaType.IMAGE) {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            app.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+            return if (opts.outWidth > 0) MediaInfo(IMAGE_DEFAULT_MS, opts.outWidth, opts.outHeight) else null
+        }
         val r = MediaMetadataRetriever()
         return try {
-            r.setDataSource(getApplication(), uri)
+            r.setDataSource(app, uri)
             val dur = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
                 ?: return null
             val w = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 1280
@@ -173,6 +194,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun decodeImage(uri: Uri): Bitmap? {
+        val resolver = getApplication<Application>().contentResolver
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        var sample = 1
+        while (bounds.outWidth / sample > 1920 || bounds.outHeight / sample > 1920) sample *= 2
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+    }
+
     /** Cari posisi awal yang tidak bertabrakan dengan klip lain di layer. */
     private fun freeStart(clips: List<Clip>, desired: Long, len: Long): Long {
         var start = desired
@@ -182,25 +213,32 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return start
     }
 
-    fun addMedia(uri: Uri) {
+    fun addMedia(uri: Uri, kind: MediaType) {
         viewModelScope.launch {
-            val info = withContext(Dispatchers.IO) { readInfo(uri) } ?: return@launch
+            val info = withContext(Dispatchers.IO) { readInfo(uri, kind) } ?: return@launch
             val p = current ?: return@launch
             val clipId = UUID.randomUUID().toString()
-            val target = p.layers.find { it.id == selectedLayerId } ?: p.layers.firstOrNull()
             val base = Clip(
                 id = clipId,
                 uri = uri.toString(),
-                name = uri.lastPathSegment ?: "Video",
+                name = uri.lastPathSegment ?: kind.label,
                 startMs = playhead,
                 inMs = 0L,
                 durationMs = info.durationMs,
                 width = info.width,
-                height = info.height
+                height = info.height,
+                kind = kind
             )
+            val target = p.layers.find { it.id == selectedLayerId }?.takeIf { it.type == kind }
             if (target == null) {
-                val layer = Layer(UUID.randomUUID().toString(), "Layer 1", clips = listOf(base))
-                edit { it.copy(layers = listOf(layer)) }
+                val count = p.layers.count { it.type == kind } + 1
+                val layer = Layer(
+                    id = UUID.randomUUID().toString(),
+                    name = "${kind.label} $count",
+                    type = kind,
+                    clips = listOf(base)
+                )
+                edit { it.copy(layers = listOf(layer) + it.layers) }
                 selectedLayerId = layer.id
             } else {
                 edit { p2 ->
@@ -209,7 +247,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             l.copy(clips = l.clips + base.copy(
                                 startMs = freeStart(l.clips, playhead, info.durationMs)
                             ))
-                        } else l
+                        } else {
+                            l
+                        }
                     })
                 }
                 selectedLayerId = target.id
@@ -225,6 +265,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         selectedClipId = clipId
         selectedLayerId = layer.id
         seekTo(clip.startMs)
+    }
+
+    /** Pilih klip paling atas di playhead tanpa memindahkan playhead. */
+    fun selectAtPlayhead() {
+        val p = current ?: return
+        val clip = findClip(p, playhead, ALL_KINDS) ?: return
+        selectedClipId = clip.id
+        selectedLayerId = p.layers.find { l -> l.clips.any { it.id == clip.id } }?.id
     }
 
     fun splitAtPlayhead() {
@@ -267,7 +315,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         id = newId,
                         startMs = freeStart(l.clips, clip.endMs, clip.durationMs)
                     ))
-                } else l
+                } else {
+                    l
+                }
             })
         }
         selectedClipId = newId
@@ -315,38 +365,72 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val frame = 1000L / p.fps
         playhead = (ms.coerceIn(0L, p.durationMs) / frame) * frame
         syncPreview()
-        activeClip?.let { player.seekTo(sourcePos(it)) }
+        findClip(p, playhead, VISUAL_KINDS)?.let { if (it.kind == MediaType.VIDEO) player.seekTo(sourcePos(it)) }
+        findClip(p, playhead, AUDIO_KINDS)?.let { audioPlayer.seekTo(sourcePos(it)) }
     }
 
     private fun sourcePos(c: Clip): Long =
         c.inMs + (playhead - c.startMs).coerceIn(0L, c.durationMs)
 
-    /** Klip paling atas (layer visible) yang berada di playhead. */
-    private fun activeClipAt(p: Project, t: Long): Clip? {
+    /** Klip paling atas (layer visible) dengan jenis tertentu di playhead. */
+    private fun findClip(p: Project, t: Long, kinds: Set<MediaType>): Clip? {
         for (layer in p.layers) {
             if (!layer.visible) continue
-            val c = layer.clips.find { t >= it.startMs && t < it.endMs }
+            val c = layer.clips.find { t >= it.startMs && t < it.endMs && it.kind in kinds }
             if (c != null) return c
         }
         return null
     }
 
+    private fun loadImage(clip: Clip) {
+        if (imageClipId == clip.id) return
+        imageClipId = clip.id
+        previewImage = null
+        viewModelScope.launch {
+            val bmp = withContext(Dispatchers.IO) { decodeImage(Uri.parse(clip.uri)) }
+            if (imageClipId == clip.id) previewImage = bmp
+        }
+    }
+
     private fun syncPreview() {
-        val clip = activeClip
-        if (clip?.id != loadedClipId) {
-            loadedClipId = clip?.id
-            if (clip == null) {
-                player.clearMediaItems()
-            } else {
-                player.setMediaItem(MediaItem.fromUri(clip.uri))
+        val p = current
+        val visual = p?.let { findClip(it, playhead, VISUAL_KINDS) }
+        val audio = p?.let { findClip(it, playhead, AUDIO_KINDS) }
+
+        if (visual?.id != loadedVisualId) {
+            loadedVisualId = visual?.id
+            if (visual != null && visual.kind == MediaType.VIDEO) {
+                player.setMediaItem(MediaItem.fromUri(visual.uri))
                 player.prepare()
-                player.seekTo(sourcePos(clip))
+                player.seekTo(sourcePos(visual))
+            } else {
+                player.clearMediaItems()
             }
         }
-        player.playWhenReady = playing && clip != null
+        if (visual != null && visual.kind == MediaType.IMAGE) {
+            loadImage(visual)
+        } else if (imageClipId != null) {
+            imageClipId = null
+            previewImage = null
+        }
+
+        if (audio?.id != loadedAudioId) {
+            loadedAudioId = audio?.id
+            if (audio != null) {
+                audioPlayer.setMediaItem(MediaItem.fromUri(audio.uri))
+                audioPlayer.prepare()
+                audioPlayer.seekTo(sourcePos(audio))
+            } else {
+                audioPlayer.clearMediaItems()
+            }
+        }
+
+        player.playWhenReady = playing && visual != null && visual.kind == MediaType.VIDEO
+        audioPlayer.playWhenReady = playing && audio != null
     }
 
     override fun onCleared() {
         player.release()
+        audioPlayer.release()
     }
 }

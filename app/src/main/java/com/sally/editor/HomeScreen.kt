@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -36,35 +37,52 @@ fun HomeScreen(vm: AppViewModel, onOpen: (String) -> Unit) {
     var showCreate by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<Project?>(null) }
 
-    Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-        Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-            Spacer(Modifier.height(12.dp))
-            Txt("Sally", size = 34, bold = true, color = Palette.Accent)
-            Txt("Proyek kamu", size = 14, color = Palette.Muted)
-            Spacer(Modifier.height(18.dp))
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Palette.Bg)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        Column(Modifier.fillMaxSize()) {
+            Txt(
+                "Proyek",
+                size = 28,
+                bold = true,
+                modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 12.dp)
+            )
             if (vm.projects.isEmpty()) {
-                Txt("Belum ada proyek. Tekan + Proyek untuk mulai.", size = 14, color = Palette.Muted)
-            }
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(bottom = 90.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                items(vm.projects, key = { it.id }) { p ->
-                    ProjectCard(
-                        p = p,
-                        onOpen = { onOpen(p.id) },
-                        onRename = { renaming = p }
-                    )
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Txt("Belum ada proyek", size = 14, color = Palette.Muted)
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(bottom = 96.dp)
+                ) {
+                    items(vm.projects, key = { it.id }) { p ->
+                        ProjectRow(
+                            p = p,
+                            onOpen = { onOpen(p.id) },
+                            onRename = { renaming = p }
+                        )
+                    }
                 }
             }
         }
 
-        SallyButton(
-            "+ Proyek",
-            primary = true,
-            modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp)
-        ) { showCreate = true }
+        Box(
+            Modifier
+                .align(Alignment.BottomEnd)
+                .padding(20.dp)
+                .size(58.dp)
+                .clip(CircleShape)
+                .background(Palette.Accent)
+                .clickable { showCreate = true },
+            contentAlignment = Alignment.Center
+        ) {
+            Ico(kind = IconKind.ADD, tint = Palette.Bg, size = 26.dp)
+        }
     }
 
     if (showCreate) {
@@ -84,40 +102,46 @@ fun HomeScreen(vm: AppViewModel, onOpen: (String) -> Unit) {
 }
 
 @Composable
-fun ProjectCard(p: Project, onOpen: () -> Unit, onRename: () -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(Palette.Card)
-            .clickable(onClick = onOpen)
-            .padding(16.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
+fun ProjectRow(p: Project, onOpen: () -> Unit, onRename: () -> Unit) {
+    Column(Modifier.fillMaxWidth().clickable(onClick = onOpen)) {
+        Row(
             Modifier
-                .size(58.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(Palette.Panel),
-            contentAlignment = Alignment.Center
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Txt(p.aspect.label, size = 12, bold = true, color = Palette.Accent)
-        }
-        Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f)) {
-            Txt(p.title, size = 17, bold = true, maxLines = 1)
-            Spacer(Modifier.height(4.dp))
-            Txt(
-                "${p.fps} fps • ${p.layers.size} layer • ${formatTime(p.durationMs)}",
-                size = 12,
-                color = Palette.Muted
+            Box(
+                Modifier
+                    .size(64.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Palette.Card),
+                contentAlignment = Alignment.Center
+            ) {
+                Txt(p.aspect.label, size = 12, bold = true, color = Palette.Muted)
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Txt(p.title, size = 16, bold = true, maxLines = 1)
+                Spacer(Modifier.height(4.dp))
+                Txt(
+                    "${p.fps} fps • ${p.layers.size} layer • ${formatTime(p.durationMs)}",
+                    size = 12,
+                    color = Palette.Muted
+                )
+            }
+            Ico(
+                kind = IconKind.PENCIL,
+                tint = Palette.Muted,
+                size = 20.dp,
+                modifier = Modifier.clickable(onClick = onRename).padding(8.dp)
             )
         }
-        Txt(
-            "Ubah nama",
-            size = 12,
-            color = Palette.Accent,
-            modifier = Modifier.clickable(onClick = onRename).padding(8.dp)
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 98.dp)
+                .height(1.dp)
+                .background(Palette.Stroke)
         )
     }
 }
@@ -155,9 +179,8 @@ fun CreateProjectDialog(onDismiss: () -> Unit, onCreate: (String, AspectRatio, I
             )
             Spacer(Modifier.height(22.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                SallyButton("Batal") { onDismiss() }
-                Spacer(Modifier.width(10.dp))
-                SallyButton("Buat", primary = true) {
+                TextAction("Batal") { onDismiss() }
+                TextAction("Buat", primary = true) {
                     onCreate(title, aspect, fps)
                     onDismiss()
                 }
@@ -177,9 +200,8 @@ fun RenameDialog(initial: String, onDismiss: () -> Unit, onSave: (String) -> Uni
             TextInput(value = text, onValueChange = { text = it }, hint = "Judul proyek")
             Spacer(Modifier.height(18.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                SallyButton("Batal") { onDismiss() }
-                Spacer(Modifier.width(10.dp))
-                SallyButton("Simpan", primary = true) {
+                TextAction("Batal") { onDismiss() }
+                TextAction("Simpan", primary = true) {
                     onSave(text.ifBlank { initial })
                     onDismiss()
                 }
