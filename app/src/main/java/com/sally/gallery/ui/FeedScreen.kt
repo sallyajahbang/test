@@ -49,7 +49,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
+import com.sally.gallery.net.Network
 
 data class FeedUiState(
     val query: String = "",
@@ -71,7 +71,7 @@ data class FeedUiState(
  * jadi kembali dari Lihat tidak membuat ulang data maupun posisi scroll.
  */
 class FeedViewModel : ViewModel() {
-    private val api = SallyApi(OkHttpClient())
+    private val api = SallyApi(Network.client)
     private val trie: NativeTagTrie? = runCatching { NativeTagTrie() }.getOrNull()
 
     /** Posisi scroll grid disimpan di sini, bukan di composable. */

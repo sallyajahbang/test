@@ -56,7 +56,10 @@ import com.sally.gallery.kit.KitText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
+import com.sally.gallery.kit.blur.LocalBlurSource
+import com.sally.gallery.net.Network
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.snapshotFlow
 
 /**
  * Layar Lihat.
@@ -70,7 +73,7 @@ fun ViewerScreen(
     onBack: () -> Unit,
     onTagClick: (String) -> Unit,
 ) {
-    val api = remember { SallyApi(OkHttpClient()) }
+    val api = remember { SallyApi(Network.client) }
     // Posisi thumbnail sumber, dibaca sekali saat layar dibuka.
     val source = remember(postId) { TransitionHub.takeFor(postId) }
 
@@ -85,6 +88,15 @@ fun ViewerScreen(
     var animDone by remember { mutableStateOf(source == null) }
     var panelWindowRect by remember { mutableStateOf<Rect?>(null) }
     val scope = rememberCoroutineScope()
+
+    // Blur ikut naik bersama animasi membesar, dan kembali penuh saat layar ditutup.
+    val blur = LocalBlurSource.current
+    LaunchedEffect(blur) {
+        snapshotFlow { progress.value }.collect { blur.strength = it }
+    }
+    DisposableEffect(blur) {
+        onDispose { blur.strength = 1f }
+    }
 
     LaunchedEffect(Unit) {
         if (source != null) {

@@ -45,6 +45,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.sally.gallery.kit.Glyph
+import com.sally.gallery.kit.blur.blurBackdrop
 import com.sally.gallery.kit.Kit
 import com.sally.gallery.kit.KitIconButton
 import com.sally.gallery.kit.KitSpinner
@@ -137,7 +138,7 @@ fun GalleryVideoPlayer(url: String, modifier: Modifier = Modifier) {
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .background(Color(0xB3000000))
+                    .blurBackdrop(0.dp, lens = 0.dp, tint = Color(0x40000000))
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {

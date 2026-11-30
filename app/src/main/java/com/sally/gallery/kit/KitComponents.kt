@@ -44,6 +44,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.sally.gallery.kit.blur.blurBackdrop
 
 /** Teks dengan gaya dan warna dari Kit. Tidak memakai Text dari Material. */
 @Composable
@@ -67,8 +69,7 @@ fun KitText(
 fun KitButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Box(
         modifier
-            .clip(RoundedCornerShape(Kit.radius))
-            .background(Kit.colors.accent)
+            .blurBackdrop(Kit.radius, tint = Kit.colors.accent.copy(alpha = 0.55f))
             .clickable(onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 11.dp),
         contentAlignment = Alignment.Center,
@@ -81,8 +82,7 @@ fun KitButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) 
 fun KitGhostButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Box(
         modifier
-            .clip(RoundedCornerShape(Kit.radius))
-            .background(Kit.colors.surfaceHigh)
+            .blurBackdrop(Kit.radius, tint = Kit.colors.surfaceHigh.copy(alpha = 0.5f))
             .clickable(onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 11.dp),
         contentAlignment = Alignment.Center,
@@ -95,8 +95,7 @@ fun KitGhostButton(text: String, onClick: () -> Unit, modifier: Modifier = Modif
 fun KitChip(text: String, onClick: () -> Unit) {
     Box(
         Modifier
-            .clip(CircleShape)
-            .background(Kit.colors.surfaceHigh)
+            .blurBackdrop(14.dp, tint = Kit.colors.surfaceHigh.copy(alpha = 0.5f))
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 6.dp),
     ) {
@@ -115,8 +114,7 @@ fun KitIconButton(
     Box(
         modifier
             .size(40.dp)
-            .clip(CircleShape)
-            .background(Kit.colors.surfaceHigh)
+            .blurBackdrop(20.dp, tint = Kit.colors.surfaceHigh.copy(alpha = 0.5f))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -134,8 +132,7 @@ fun KitSearchField(
 ) {
     Row(
         modifier
-            .clip(RoundedCornerShape(Kit.radius))
-            .background(Kit.colors.surfaceHigh)
+            .blurBackdrop(Kit.radius, tint = Kit.colors.surfaceHigh.copy(alpha = 0.45f))
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -172,26 +169,38 @@ fun KitDialog(
     onDismiss: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Dialog(onDismissRequest = onDismiss) {
-        Column(
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        // Latar penuh yang di-blur, ketuk di luar panel untuk menutup.
+        Box(
             Modifier
-                .fillMaxWidth(0.9f)
-                .clip(RoundedCornerShape(20.dp))
-                .background(Kit.colors.surface)
-                .padding(20.dp),
+                .fillMaxSize()
+                .blurBackdrop(0.dp, lens = 0.dp, tint = Color(0x66000000))
+                .clickable(onClick = onDismiss),
+            contentAlignment = Alignment.Center,
         ) {
-            KitText(title, Kit.type.title, Kit.colors.text)
-            Spacer(Modifier.height(8.dp))
-            content()
-            Spacer(Modifier.height(16.dp))
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
+            Column(
+                Modifier
+                    .fillMaxWidth(0.9f)
+                    .blurBackdrop(20.dp, tint = Kit.colors.surface.copy(alpha = 0.6f))
+                    .clickable(onClick = {})
+                    .padding(20.dp),
             ) {
-                KitGhostButton("Batal", onDismiss)
-                Spacer(Modifier.width(8.dp))
-                KitButton(confirmText, onConfirm)
+                KitText(title, Kit.type.title, Kit.colors.text)
+                Spacer(Modifier.height(8.dp))
+                content()
+                Spacer(Modifier.height(16.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    KitGhostButton("Batal", onDismiss)
+                    Spacer(Modifier.width(8.dp))
+                    KitButton(confirmText, onConfirm)
+                }
             }
         }
     }
