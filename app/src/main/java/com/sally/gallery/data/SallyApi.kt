@@ -106,7 +106,7 @@ class SallyApi(
 
     companion object {
         const val PAGE_SIZE = 100
-        private val POST_URL = "https://api.sally.com/index.php".toHttpUrl()
-        private val AUTOCOMPLETE_URL = "https://api.sally.com/autocomplete.php".toHttpUrl()
+        private val POST_URL = "https://api.rule34.xxx/index.php".toHttpUrl()
+        private val AUTOCOMPLETE_URL = "https://api.rule34.xxx/autocomplete.php".toHttpUrl()
     }
 }
