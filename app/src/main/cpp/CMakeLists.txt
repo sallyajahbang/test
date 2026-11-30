@@ -1,9 +1,7 @@
 cmake_minimum_required(VERSION 3.22.1)
+project("sallyspring")
 
-project("headsup")
-
-add_library(headsup SHARED native-lib.cpp)
+add_library(sallyspring SHARED spring.cpp)
 
 find_library(log-lib log)
-
-target_link_libraries(headsup ${log-lib})
+target_link_libraries(sallyspring ${log-lib})
