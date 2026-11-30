@@ -6,27 +6,31 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,8 +43,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.sally.gallery.data.MediaFilter
 import com.sally.gallery.data.MediaType
 import com.sally.gallery.data.Post
+import com.sally.gallery.data.SortMode
+import com.sally.gallery.data.TimeRange
 
 /** Grid thumbnail. Footer opsional tampil di bawah grid dan memakai lebar penuh. */
 @Composable
@@ -105,30 +112,83 @@ private fun PostTile(post: Post, onClick: () -> Unit) {
     }
 }
 
-/** Tombol filter dengan dropdown pilihan. */
+/** Nilai filter yang dipilih di dialog. */
+data class FilterState(
+    val sort: SortMode,
+    val time: TimeRange,
+    val media: MediaFilter,
+)
+
+/** Dialog filter. Pilihan disimpan sementara dan baru diterapkan saat tombol "Terapkan" ditekan. */
 @Composable
-fun <T> FilterDropdown(
-    label: String,
-    options: List<T>,
-    selected: T,
-    optionLabel: (T) -> String,
-    onSelect: (T) -> Unit,
+fun FilterDialog(
+    current: FilterState,
+    onApply: (FilterState) -> Unit,
+    onDismiss: () -> Unit,
 ) {
-    var open by remember { mutableStateOf(false) }
-    Box {
-        OutlinedButton(onClick = { open = true }) {
-            Text("$label: ${optionLabel(selected)}", maxLines = 1)
-        }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            options.forEach { option ->
-                DropdownMenuItem(
-                    text = { Text(optionLabel(option)) },
-                    onClick = {
-                        open = false
-                        onSelect(option)
-                    },
+    var draft by remember { mutableStateOf(current) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Filter") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                OptionGroup(
+                    title = "Urutkan",
+                    options = SortMode.entries,
+                    selected = draft.sort,
+                    label = { it.label },
+                    onSelect = { draft = draft.copy(sort = it) },
+                )
+                OptionGroup(
+                    title = "Waktu",
+                    options = TimeRange.entries,
+                    selected = draft.time,
+                    label = { it.label },
+                    onSelect = { draft = draft.copy(time = it) },
+                )
+                OptionGroup(
+                    title = "Jenis",
+                    options = MediaFilter.entries,
+                    selected = draft.media,
+                    label = { it.label },
+                    onSelect = { draft = draft.copy(media = it) },
                 )
             }
+        },
+        confirmButton = {
+            TextButton(onClick = { onApply(draft) }) { Text("Terapkan") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Batal") }
+        },
+    )
+}
+
+@Composable
+private fun <T> OptionGroup(
+    title: String,
+    options: List<T>,
+    selected: T,
+    label: (T) -> String,
+    onSelect: (T) -> Unit,
+) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.titleSmall,
+        modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
+    )
+    options.forEach { option ->
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clickable { onSelect(option) }
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RadioButton(selected = option == selected, onClick = { onSelect(option) })
+            Spacer(Modifier.width(8.dp))
+            Text(label(option))
         }
     }
 }
