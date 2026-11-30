@@ -94,9 +94,11 @@ fun KitGhostButton(text: String, onClick: () -> Unit, modifier: Modifier = Modif
 
 @Composable
 fun KitChip(text: String, onClick: () -> Unit) {
+    // Chip tidak diblur. Blur ada di container popup saran, bukan di setiap chip.
     Box(
         Modifier
-            .blurBackdrop(14.dp, tint = Kit.colors.surfaceHigh.copy(alpha = 0.5f))
+            .clip(CircleShape)
+            .background(Kit.colors.surfaceHigh.copy(alpha = 0.6f))
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 6.dp),
     ) {
@@ -174,11 +176,11 @@ fun KitDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        // Latar penuh yang di-blur, ketuk di luar panel untuk menutup.
+        // Latar belakang hanya di-dim, tidak diblur. Ketuk di luar panel untuk menutup.
         Box(
             Modifier
                 .fillMaxSize()
-                .blurBackdrop(0.dp, lens = 0.dp, tint = Color(0x66000000))
+                .background(Color(0x66000000))
                 .clickable(onClick = onDismiss),
             contentAlignment = Alignment.Center,
         ) {

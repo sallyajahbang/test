@@ -43,6 +43,7 @@ import com.sally.gallery.kit.KitIconButton
 import com.sally.gallery.kit.KitSearchField
 import com.sally.gallery.kit.KitSpinner
 import com.sally.gallery.kit.KitText
+import com.sally.gallery.kit.blur.blurBackdrop
 import com.sally.gallery.nativecore.NativeTagTrie
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -220,8 +221,13 @@ fun FeedScreen(
 
         if (s.suggestions.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
+            // Popup saran tag mengambang di bawah search bar, jadi container-nya yang diblur.
             Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                Modifier
+                    .fillMaxWidth()
+                    .blurBackdrop(14.dp, tint = Kit.colors.surface.copy(alpha = 0.5f))
+                    .padding(6.dp)
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 s.suggestions.forEach { tag ->
