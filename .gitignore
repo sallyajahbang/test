@@ -4,5 +4,8 @@ local.properties
 .idea/
 build/
 app/build/
+.externalNativeBuild/
 .cxx/
-*.apk
+*.jks
+*.keystore
+captures/
