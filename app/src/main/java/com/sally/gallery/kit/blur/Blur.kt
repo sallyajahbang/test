@@ -2,11 +2,13 @@ package com.sally.gallery.kit.blur
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.renderscript.Allocation
 import android.renderscript.Element
 import android.renderscript.RenderScript
 import android.renderscript.ScriptIntrinsicBlur
 import android.view.View
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -20,24 +22,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
-import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.GraphicsLayer
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.rememberGraphicsLayer
-import androidx.compose.ui.graphics.toImageBitmap
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -54,14 +50,14 @@ import kotlin.math.roundToInt
  * Library blur buatan sendiri untuk Android 10 (API 29).
  *
  * Cara kerja:
- * 1. BlurSource merekam seluruh layar utama ke GraphicsLayer tiap frame.
- *    Komponen blur tidak ikut direkam, supaya blur tidak menumpuk.
- * 2. Hasil rekaman diperkecil 1/4 lalu di-blur dengan RenderScript (ScriptIntrinsicBlur).
- * 3. Komponen dengan Modifier.blurBackdrop menggambar bagian snapshot di bawahnya,
+ * 1. Tiap frame, seluruh tampilan utama digambar ulang ke bitmap berukuran 1/4.
+ *    Komponen blur tidak ikut digambar (flag recording), supaya blur tidak menumpuk.
+ * 2. Bitmap kecil itu di-blur dengan RenderScript (ScriptIntrinsicBlur).
+ * 3. Komponen dengan Modifier.blurBackdrop menggambar bagian hasil blur di bawahnya,
  *    diperbesar sedikit di tepi supaya sudut terlihat melengkung (efek lensa).
  *
- * Catatan: RenderEffect tidak tersedia di API 29, jadi blur dilakukan lewat snapshot.
- * Kalau tidak ada komponen blur yang tampil, rekaman dihentikan.
+ * RenderEffect tidak tersedia di API 29, jadi blur dilakukan lewat snapshot.
+ * Snapshot hanya diambil selama ada komponen blur yang tampil.
  */
 
 private const val DOWNSCALE = 4
@@ -70,41 +66,33 @@ private const val MAX_RADIUS = 25f
 internal class BlurEngine(context: Context) {
     private val rs = RenderScript.create(context)
     private val script = ScriptIntrinsicBlur.create(rs, Element.U8_4(rs))
-    private var smallBitmap: Bitmap? = null
+    private var target: Bitmap? = null
     private var inAlloc: Allocation? = null
     private var outAlloc: Allocation? = null
 
-    fun blur(source: Bitmap, radius: Float): Bitmap {
-        val w = (source.width / DOWNSCALE).coerceAtLeast(1)
-        val h = (source.height / DOWNSCALE).coerceAtLeast(1)
+    /** Bitmap sasaran gambar, dipakai ulang selama ukurannya tidak berubah. */
+    fun target(width: Int, height: Int): Bitmap {
+        target?.takeIf { it.width == width && it.height == height }?.let { return it }
+        inAlloc?.destroy()
+        outAlloc?.destroy()
+        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val input = Allocation.createFromBitmap(rs, bmp)
+        target = bmp
+        inAlloc = input
+        outAlloc = Allocation.createTyped(rs, input.type)
+        return bmp
+    }
 
-        val small = smallBitmap?.takeIf { it.width == w && it.height == h } ?: run {
-            inAlloc?.destroy()
-            outAlloc?.destroy()
-            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            val input = Allocation.createFromBitmap(rs, bmp)
-            smallBitmap = bmp
-            inAlloc = input
-            outAlloc = Allocation.createTyped(rs, input.type)
-            bmp
-        }
-
-        android.graphics.Canvas(small).drawBitmap(
-            source,
-            null,
-            android.graphics.Rect(0, 0, w, h),
-            null,
-        )
-
-        val input = inAlloc ?: return small
-        val output = outAlloc ?: return small
-        input.copyFrom(small)
+    fun blur(radius: Float): Bitmap {
+        val input = inAlloc ?: error("target belum dibuat")
+        val output = outAlloc ?: error("target belum dibuat")
+        val src = target ?: error("target belum dibuat")
+        input.copyFrom(src)
         script.setRadius(radius.coerceIn(0.1f, MAX_RADIUS))
         script.setInput(input)
         script.forEach(output)
-
         // Bitmap baru tiap frame supaya Compose tidak membaca buffer yang sedang ditulis.
-        val result = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val result = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
         output.copyTo(result)
         return result
     }
@@ -124,10 +112,10 @@ class BlurSourceState internal constructor(context: Context) {
     internal var recording = false
     internal var rootOnScreen: IntOffset = IntOffset.Zero
 
-    /** Jumlah komponen blur yang sedang tampil. Nol berarti rekaman berhenti. */
+    /** Jumlah komponen blur yang sedang tampil. Nol berarti snapshot berhenti. */
     var consumers by mutableIntStateOf(0)
 
-    /** Dinaikkan tiap frame saat rekaman aktif, dipakai untuk memicu gambar ulang. */
+    /** Dinaikkan tiap frame saat snapshot aktif, dipakai untuk memicu gambar ulang. */
     var tick by mutableLongStateOf(0L)
 
     /** 0..1. Dipakai untuk animasi kemunculan blur. */
@@ -135,8 +123,22 @@ class BlurSourceState internal constructor(context: Context) {
 
     internal val scale: Float get() = 1f / DOWNSCALE
 
-    internal fun capture(layer: ImageBitmap) {
-        snapshot = engine.blur(layer.asAndroidBitmap(), MAX_RADIUS).asImageBitmap()
+    /** Menggambar ulang tampilan utama ke snapshot blur. Komponen blur dilewati. */
+    internal fun capture(view: View) {
+        val w = view.width / DOWNSCALE
+        val h = view.height / DOWNSCALE
+        if (w <= 0 || h <= 0) return
+        val target = engine.target(w, h)
+        target.eraseColor(0)
+        recording = true
+        try {
+            val canvas = Canvas(target)
+            canvas.scale(1f / DOWNSCALE, 1f / DOWNSCALE)
+            view.draw(canvas)
+        } finally {
+            recording = false
+        }
+        snapshot = engine.blur(MAX_RADIUS).asImageBitmap()
     }
 
     internal fun release() = engine.destroy()
@@ -158,15 +160,17 @@ fun BlurSource(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    val layer: GraphicsLayer = rememberGraphicsLayer()
     val view = LocalView.current
 
-    // Selama ada komponen blur, tick naik tiap frame sehingga layar digambar ulang.
-    LaunchedEffect(state) {
+    // Selama ada komponen blur, snapshot diambil tiap frame dan layar digambar ulang.
+    LaunchedEffect(state, view) {
         snapshotFlow { state.consumers > 0 }.collectLatest { active ->
             if (active) {
                 while (true) {
-                    withFrameNanos { state.tick++ }
+                    withFrameNanos {
+                        state.capture(view)
+                        state.tick++
+                    }
                 }
             }
         }
@@ -176,19 +180,7 @@ fun BlurSource(
     }
 
     Box(
-        modifier
-            .onGloballyPositioned { state.rootOnScreen = view.screenOffset() }
-            .drawWithContent {
-                @Suppress("UNUSED_VARIABLE")
-                val frame = state.tick
-                if (state.consumers > 0) {
-                    state.recording = true
-                    layer.record { this@drawWithContent.drawContent() }
-                    state.recording = false
-                    state.capture(layer.toImageBitmap())
-                }
-                drawContent()
-            },
+        modifier.onGloballyPositioned { state.rootOnScreen = view.screenOffset() },
     ) {
         content()
     }
@@ -236,7 +228,7 @@ fun Modifier.blurBackdrop(
             val alpha = source.strength.coerceIn(0f, 1f)
             if (alpha <= 0f) return@drawBehind
 
-            // Posisi komponen di koordinat layar utama, supaya cocok dengan snapshot
+            // Posisi komponen dalam koordinat layar utama, supaya cocok dengan snapshot
             // walau komponen ada di jendela Dialog.
             val dx = (origin.x - source.rootOnScreen.x).toFloat()
             val dy = (origin.y - source.rootOnScreen.y).toFloat()
