@@ -8,7 +8,6 @@ plugins {
 android {
     namespace = "com.sally.gallery"
     compileSdk = 35
-    ndkVersion = "26.1.10909125"
 
     defaultConfig {
         applicationId = "com.sally.gallery"
@@ -17,8 +16,7 @@ android {
         versionCode = 1
         versionName = "0.1.0"
 
-        // Diisi dari GitHub Secrets saat CI, atau dari environment variable saat build lokal.
-        // Jangan hardcode key di file ini.
+        // Kunci API dan user_id hanya datang dari GitHub Secrets (env saat build), tidak pernah di-hardcode.
         buildConfigField("String", "SALLY_API_KEY", "\"${System.getenv("SALLY_API_KEY") ?: ""}\"")
         buildConfigField("String", "SALLY_USER_ID", "\"${System.getenv("SALLY_USER_ID") ?: ""}\"")
     }
@@ -39,12 +37,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-
-    buildTypes {
-        release {
-            isMinifyEnabled = false
-        }
-    }
 }
 
 kotlin {
@@ -52,11 +44,13 @@ kotlin {
 }
 
 dependencies {
+    // Compose tanpa Material. Semua tampilan memakai design system sendiri di paket kit.
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-core")
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.animation:animation")
+    implementation("androidx.compose.runtime:runtime")
 
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.navigation:navigation-compose:2.8.5")

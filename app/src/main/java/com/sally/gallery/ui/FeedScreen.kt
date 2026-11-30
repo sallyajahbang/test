@@ -1,299 +1,271 @@
 package com.sally.gallery.ui
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.Card
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.sally.gallery.data.MediaFilter
+import com.sally.gallery.data.MediaType
 import com.sally.gallery.data.Post
 import com.sally.gallery.data.PostCache
 import com.sally.gallery.data.SallyApi
 import com.sally.gallery.data.SortMode
 import com.sally.gallery.data.TimeRange
 import com.sally.gallery.data.applyLocal
+import com.sally.gallery.kit.Glyph
+import com.sally.gallery.kit.Kit
+import com.sally.gallery.kit.KitButton
+import com.sally.gallery.kit.KitChip
+import com.sally.gallery.kit.KitIconButton
+import com.sally.gallery.kit.KitSearchField
+import com.sally.gallery.kit.KitSpinner
+import com.sally.gallery.kit.KitText
 import com.sally.gallery.nativecore.NativeTagTrie
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
 
 data class FeedUiState(
     val query: String = "",
     val suggestions: List<String> = emptyList(),
-    val searchedTerms: String = "",
     val sort: SortMode = SortMode.NEWEST,
     val time: TimeRange = TimeRange.ANY,
     val media: MediaFilter = MediaFilter.ALL,
-    val rawPosts: List<Post> = emptyList(),
+    val searchedTerms: List<String> = emptyList(),
+    val raw: List<Post> = emptyList(),
+    val visible: List<Post> = emptyList(),
     val page: Int = 0,
-    val hasMore: Boolean = false,
     val loading: Boolean = false,
+    val hasMore: Boolean = true,
     val error: String? = null,
 )
 
-/** Beranda sekaligus pencarian. Query kosong berarti menampilkan post terbaru. */
+/**
+ * State Home. ViewModel hidup selama entri back stack Home masih ada,
+ * jadi kembali dari Lihat tidak membuat ulang data maupun posisi scroll.
+ */
 class FeedViewModel : ViewModel() {
-    private val api = SallyApi()
-
-    // Null jika library native gagal dimuat; autocomplete tetap jalan dari API.
+    private val api = SallyApi(OkHttpClient())
     private val trie: NativeTagTrie? = runCatching { NativeTagTrie() }.getOrNull()
 
-    private val _state = MutableStateFlow(FeedUiState())
-    val state: StateFlow<FeedUiState> = _state.asStateFlow()
+    /** Posisi scroll grid disimpan di sini, bukan di composable. */
+    val gridState = LazyGridState()
 
+    var state by mutableStateOf(FeedUiState())
+        private set
+
+    private var started = false
     private var suggestJob: Job? = null
 
+    /** Dipanggil dari UI, tapi hanya berjalan sekali per ViewModel. */
     fun start(initialQuery: String) {
-        _state.update { it.copy(query = initialQuery) }
+        if (started) return
+        started = true
+        state = state.copy(query = initialQuery)
         submit()
     }
 
     fun onQueryChange(text: String) {
-        _state.update { it.copy(query = text) }
-        scheduleSuggest(text)
+        state = state.copy(query = text)
+        scheduleSuggest()
     }
 
     fun clearQuery() {
-        _state.update { it.copy(query = "") }
-        submit()
+        state = state.copy(query = "", suggestions = emptyList())
     }
 
     fun pickSuggestion(tag: String) {
-        val head = _state.value.query.substringBeforeLast(' ', "")
-        _state.update { it.copy(query = if (head.isEmpty()) "$tag " else "$head $tag ") }
-        submit()
+        val words = state.query.trim().split(' ').filter { it.isNotBlank() }.dropLast(1)
+        val next = (words + tag).joinToString(" ") + " "
+        state = state.copy(query = next, suggestions = emptyList())
     }
 
     fun submit() {
-        suggestJob?.cancel()
-        val terms = _state.value.query.trim()
-        terms.split(' ').filter { it.isNotBlank() }.forEach { trie?.insert(it, 5) }
-
-        _state.update {
-            it.copy(
-                suggestions = emptyList(),
-                searchedTerms = terms,
-                rawPosts = emptyList(),
-                page = 0,
-                hasMore = false,
-            )
-        }
-        load(page = 0)
+        val tokens = state.query.trim().split(' ').filter { it.isNotBlank() }
+        tokens.forEach { trie?.insert(it, 5) }
+        state = state.copy(
+            searchedTerms = tokens,
+            raw = emptyList(),
+            visible = emptyList(),
+            page = 0,
+            hasMore = true,
+            suggestions = emptyList(),
+        )
+        load(0)
     }
 
-    /** Dipanggil dari dialog filter. Pergantian urutan memuat ulang dari server, filter lain hanya di sisi aplikasi. */
     fun applyFilters(sort: SortMode, time: TimeRange, media: MediaFilter) {
-        val sortChanged = sort != _state.value.sort
-        _state.update { it.copy(sort = sort, time = time, media = media) }
-        if (sortChanged) submit()
+        val serverChanged = sort != state.sort
+        state = state.copy(sort = sort, time = time, media = media)
+        if (serverChanged) submit() else recomputeVisible()
     }
 
     fun loadMore() {
-        val s = _state.value
-        if (s.hasMore && !s.loading) load(page = s.page + 1)
+        if (state.loading || !state.hasMore) return
+        load(state.page + 1)
+    }
+
+    fun retry() {
+        if (state.raw.isEmpty()) submit() else loadMore()
     }
 
     private fun load(page: Int) {
-        val s = _state.value
-        val tags = listOfNotNull(s.searchedTerms.takeIf { it.isNotBlank() }, s.sort.serverTag)
-            .joinToString(" ")
-
+        val snapshot = state
+        state = state.copy(loading = true, error = null)
         viewModelScope.launch {
-            _state.update { it.copy(loading = true, error = null) }
-            api.search(tags, page)
-                .onSuccess { batch ->
-                    PostCache.putAll(batch)
-                    batch.forEach { post -> post.tags.forEach { trie?.insert(it, 1) } }
-                    _state.update { st ->
-                        st.copy(
-                            loading = false,
-                            page = page,
-                            rawPosts = if (page == 0) batch else st.rawPosts + batch,
-                            hasMore = batch.size >= SallyApi.PAGE_SIZE,
-                        )
-                    }
-                }
-                .onFailure { e ->
-                    _state.update { it.copy(loading = false, error = e.message ?: "Gagal memuat") }
-                }
+            try {
+                val tags = snapshot.searchedTerms + listOfNotNull(snapshot.sort.serverTag)
+                val batch = withContext(Dispatchers.IO) { api.search(tags, page) }
+                PostCache.putAll(batch)
+                batch.forEach { post -> post.tags.forEach { trie?.insert(it, 1) } }
+                val merged = if (page == 0) batch else state.raw + batch
+                state = state.copy(
+                    raw = merged,
+                    page = page,
+                    hasMore = batch.size >= SallyApi.PAGE_SIZE,
+                    loading = false,
+                )
+                recomputeVisible()
+            } catch (e: Exception) {
+                state = state.copy(loading = false, error = e.message ?: "Gagal memuat")
+            }
         }
     }
 
-    /** Autocomplete untuk kata terakhir. Debounce 250 ms, lalu gabung hasil API dengan trie lokal. */
-    private fun scheduleSuggest(text: String) {
+    private fun recomputeVisible() {
+        val now = System.currentTimeMillis() / 1000
+        val visible = state.raw.applyLocal(state.sort, state.time, state.media, now)
+        state = state.copy(visible = visible)
+    }
+
+    private fun scheduleSuggest() {
         suggestJob?.cancel()
-        val token = text.substringAfterLast(' ').trim()
+        val token = state.query.substringAfterLast(' ').trim()
         if (token.isEmpty()) {
-            _state.update { it.copy(suggestions = emptyList()) }
+            state = state.copy(suggestions = emptyList())
             return
         }
         suggestJob = viewModelScope.launch {
             delay(250)
-            val remote = api.autocomplete(token).getOrNull().orEmpty()
+            val remote: List<String> = runCatching {
+                withContext(Dispatchers.IO) { api.autocomplete(token) }
+            }.getOrDefault(emptyList())
             val local: List<String> = trie?.suggest(token, 8) ?: emptyList()
-            _state.update { it.copy(suggestions = (remote + local).distinct().take(10)) }
+            state = state.copy(suggestions = (remote + local).distinct().take(10))
         }
     }
 
     override fun onCleared() {
-        suggestJob?.cancel()
         trie?.close()
-        super.onCleared()
     }
 }
 
 @Composable
 fun FeedScreen(
     initialQuery: String,
-    onPost: (Long) -> Unit,
+    onPost: (Post, Rect) -> Unit,
     vm: FeedViewModel = viewModel(),
 ) {
-    val state by vm.state.collectAsState()
+    val s = vm.state
     var showFilter by remember { mutableStateOf(false) }
-    LaunchedEffect(initialQuery) { vm.start(initialQuery) }
 
-    val visible = state.rawPosts.applyLocal(state.sort, state.time, state.media)
+    LaunchedEffect(Unit) { vm.start(initialQuery) }
 
-    if (showFilter) {
-        FilterDialog(
-            current = FilterState(state.sort, state.time, state.media),
-            onApply = { f ->
-                vm.applyFilters(f.sort, f.time, f.media)
-                showFilter = false
-            },
-            onDismiss = { showFilter = false },
-        )
-    }
-
-    Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            OutlinedTextField(
-                value = state.query,
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(Kit.colors.background)
+            .statusBarsPadding()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            KitSearchField(
+                value = s.query,
                 onValueChange = vm::onQueryChange,
-                singleLine = true,
-                placeholder = { Text("Cari tag, contoh: landscape") },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                trailingIcon = {
-                    if (state.query.isNotEmpty()) {
-                        IconButton(onClick = vm::clearQuery) {
-                            Icon(Icons.Filled.Close, contentDescription = "Hapus")
-                        }
-                    }
-                },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { vm.submit() }),
+                onSubmit = vm::submit,
+                onClear = vm::clearQuery,
                 modifier = Modifier.weight(1f),
             )
             Spacer(Modifier.width(8.dp))
-            OutlinedButton(onClick = { showFilter = true }) {
-                Text("Filter")
-            }
+            KitIconButton(Glyph.FILTER, onClick = { showFilter = true })
         }
 
-        if (state.suggestions.isNotEmpty()) {
-            Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                LazyColumn(Modifier.heightIn(max = 240.dp)) {
-                    items(state.suggestions) { tag ->
-                        Text(
-                            text = tag,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { vm.pickSuggestion(tag) }
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                        )
-                    }
+        if (s.suggestions.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                s.suggestions.forEach { tag ->
+                    KitChip(tag) { vm.pickSuggestion(tag) }
                 }
             }
         }
 
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = if (state.searchedTerms.isBlank()) "Terbaru" else "Hasil: ${state.searchedTerms}",
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                modifier = Modifier.weight(1f),
+        Spacer(Modifier.height(10.dp))
+        val header = if (s.searchedTerms.isEmpty()) "Terbaru" else "Hasil: ${s.searchedTerms.joinToString(", ")}"
+        KitText(header, Kit.type.title, Kit.colors.text)
+        KitText(
+            "${s.sort.label} • ${s.time.label} • ${s.media.label}",
+            Kit.type.caption,
+            Kit.colors.textMuted,
+        )
+        Spacer(Modifier.height(8.dp))
+
+        val error = s.error
+        if (error != null && s.raw.isEmpty()) {
+            ErrorState(message = error, onRetry = vm::retry)
+        } else {
+            PostGrid(
+                posts = s.visible,
+                state = vm.gridState,
+                onClick = onPost,
+                footer = {
+                    when {
+                        s.loading -> KitSpinner(Modifier.padding(16.dp).height(28.dp))
+                        s.hasMore && s.raw.isNotEmpty() -> KitButton("Muat lebih banyak", vm::loadMore, Modifier.padding(12.dp))
+                        s.raw.isEmpty() -> KitText("Tidak ada hasil", Kit.type.body, Kit.colors.textMuted, Modifier.padding(16.dp))
+                    }
+                },
             )
         }
-        Text(
-            text = "${state.sort.label} • ${state.time.label} • ${state.media.label}",
-            style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-        )
+    }
 
-        state.error?.let { ErrorState(message = it, onRetry = vm::submit) }
-
-        PostGrid(
-            posts = visible,
-            onClick = { onPost(it.id) },
-            modifier = Modifier.weight(1f),
-            footer = {
-                when {
-                    state.loading -> Box(
-                        Modifier.fillMaxWidth().padding(16.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        CircularProgressIndicator()
-                    }
-
-                    state.hasMore -> OutlinedButton(
-                        onClick = vm::loadMore,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Muat lebih banyak")
-                    }
-
-                    visible.isEmpty() && state.error == null -> Text(
-                        "Tidak ada hasil",
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(16.dp),
-                    )
-                }
+    if (showFilter) {
+        FilterDialog(
+            current = FilterState(s.sort, s.time, s.media),
+            onApply = { f ->
+                showFilter = false
+                vm.applyFilters(f.sort, f.time, f.media)
             },
+            onDismiss = { showFilter = false },
         )
     }
 }

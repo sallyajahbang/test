@@ -2,35 +2,27 @@ package com.sally.gallery.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,8 +31,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.sally.gallery.data.MediaFilter
@@ -48,78 +42,92 @@ import com.sally.gallery.data.MediaType
 import com.sally.gallery.data.Post
 import com.sally.gallery.data.SortMode
 import com.sally.gallery.data.TimeRange
+import com.sally.gallery.kit.Glyph
+import com.sally.gallery.kit.Kit
+import com.sally.gallery.kit.KitDialog
+import com.sally.gallery.kit.KitGhostButton
+import com.sally.gallery.kit.KitGlyph
+import com.sally.gallery.kit.KitPlaceholder
+import com.sally.gallery.kit.KitRadioRow
+import com.sally.gallery.kit.KitText
 
-/** Grid thumbnail. Footer opsional tampil di bawah grid dan memakai lebar penuh. */
-@Composable
-fun PostGrid(
-    posts: List<Post>,
-    onClick: (Post) -> Unit,
-    modifier: Modifier = Modifier,
-    footer: (@Composable () -> Unit)? = null,
-) {
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 140.dp),
-        modifier = modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        items(posts, key = { it.id }) { post ->
-            PostTile(post = post, onClick = { onClick(post) })
-        }
-        if (footer != null) {
-            item(span = { GridItemSpan(maxLineSpan) }) { footer() }
-        }
-    }
-}
-
-@Composable
-private fun PostTile(post: Post, onClick: () -> Unit) {
-    Box(
-        Modifier
-            .aspectRatio(1f)
-            .clip(RoundedCornerShape(8.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-            .clickable(onClick = onClick),
-    ) {
-        if (post.thumbUrl != null) {
-            AsyncImage(
-                model = post.thumbUrl,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            Icon(
-                Icons.Filled.PlayArrow,
-                contentDescription = null,
-                modifier = Modifier.align(Alignment.Center).size(40.dp),
-            )
-        }
-
-        if (post.type == MediaType.VIDEO) {
-            Text(
-                text = "VIDEO",
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(4.dp)
-                    .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
-            )
-        }
-    }
-}
-
-/** Nilai filter yang dipilih di dialog. */
 data class FilterState(
     val sort: SortMode,
     val time: TimeRange,
     val media: MediaFilter,
 )
 
-/** Dialog filter. Pilihan disimpan sementara dan baru diterapkan saat tombol "Terapkan" ditekan. */
+/** Grid Home. Tile diberi tinggi minimal 160dp supaya placeholder tetap terlihat saat memuat. */
+@Composable
+fun PostGrid(
+    posts: List<Post>,
+    state: LazyGridState,
+    onClick: (Post, Rect) -> Unit,
+    footer: @Composable () -> Unit,
+) {
+    LazyVerticalGrid(
+        columns = GridCells.Adaptive(150.dp),
+        state = state,
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        items(posts, key = { it.id }) { post ->
+            PostTile(post, onClick)
+        }
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { footer() }
+        }
+    }
+}
+
+@Composable
+private fun PostTile(post: Post, onClick: (Post, Rect) -> Unit) {
+    var bounds by remember { mutableStateOf(Rect.Zero) }
+    val ratio = (post.aspectRatio ?: 1f).coerceIn(0.5f, 2.5f)
+
+    BoxWithConstraints(
+        Modifier
+            .fillMaxWidth()
+            .onGloballyPositioned { bounds = it.boundsInWindow() }
+            .clip(RoundedCornerShape(12.dp))
+            .clickable { onClick(post, bounds) },
+    ) {
+        val tileHeight = maxOf(160.dp, maxWidth / ratio)
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(tileHeight)
+                .background(Kit.colors.surface),
+        ) {
+            KitPlaceholder(Modifier.fillMaxSize())
+            if (post.thumbUrl != null) {
+                AsyncImage(
+                    model = post.thumbUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            if (post.type == MediaType.VIDEO) {
+                Row(
+                    Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xB3000000))
+                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    KitGlyph(Glyph.VIDEO, Kit.colors.text, Modifier.size(12.dp))
+                    Spacer(Modifier.size(4.dp))
+                    KitText("VIDEO", Kit.type.caption, Kit.colors.text)
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun FilterDialog(
     current: FilterState,
@@ -128,79 +136,47 @@ fun FilterDialog(
 ) {
     var draft by remember { mutableStateOf(current) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Filter") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                OptionGroup(
-                    title = "Urutkan",
-                    options = SortMode.entries,
-                    selected = draft.sort,
-                    label = { it.label },
-                    onSelect = { draft = draft.copy(sort = it) },
-                )
-                OptionGroup(
-                    title = "Waktu",
-                    options = TimeRange.entries,
-                    selected = draft.time,
-                    label = { it.label },
-                    onSelect = { draft = draft.copy(time = it) },
-                )
-                OptionGroup(
-                    title = "Jenis",
-                    options = MediaFilter.entries,
-                    selected = draft.media,
-                    label = { it.label },
-                    onSelect = { draft = draft.copy(media = it) },
-                )
+    KitDialog(
+        title = "Filter",
+        confirmText = "Terapkan",
+        onConfirm = { onApply(draft) },
+        onDismiss = onDismiss,
+    ) {
+        Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
+            GroupTitle("Urutkan")
+            SortMode.entries.forEach { mode ->
+                KitRadioRow(mode.label, draft.sort == mode) { draft = draft.copy(sort = mode) }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = { onApply(draft) }) { Text("Terapkan") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Batal") }
-        },
-    )
-}
-
-@Composable
-private fun <T> OptionGroup(
-    title: String,
-    options: List<T>,
-    selected: T,
-    label: (T) -> String,
-    onSelect: (T) -> Unit,
-) {
-    Text(
-        text = title,
-        style = MaterialTheme.typography.titleSmall,
-        modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
-    )
-    options.forEach { option ->
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clickable { onSelect(option) }
-                .padding(vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            RadioButton(selected = option == selected, onClick = { onSelect(option) })
-            Spacer(Modifier.width(8.dp))
-            Text(label(option))
+            Spacer(Modifier.height(10.dp))
+            GroupTitle("Waktu")
+            TimeRange.entries.forEach { range ->
+                KitRadioRow(range.label, draft.time == range) { draft = draft.copy(time = range) }
+            }
+            Spacer(Modifier.height(10.dp))
+            GroupTitle("Jenis")
+            MediaFilter.entries.forEach { media ->
+                KitRadioRow(media.label, draft.media == media) { draft = draft.copy(media = media) }
+            }
         }
     }
 }
 
 @Composable
+private fun GroupTitle(text: String) {
+    KitText(text, Kit.type.label, Kit.colors.accent, Modifier.padding(vertical = 4.dp))
+}
+
+@Composable
 fun ErrorState(message: String, onRetry: () -> Unit) {
     Column(
-        Modifier.fillMaxWidth().padding(24.dp),
+        Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(message, color = MaterialTheme.colorScheme.error)
+        KitText(message, Kit.type.body, Kit.colors.danger)
         Spacer(Modifier.height(12.dp))
-        Button(onClick = onRetry) { Text("Coba lagi") }
+        KitGhostButton("Coba lagi", onRetry)
     }
 }
