@@ -1,15 +1,10 @@
 package com.example.headsup
 
-import android.Manifest
 import android.app.Activity
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Build
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
@@ -19,9 +14,6 @@ import android.widget.Toast
 class MainActivity : Activity() {
 
     companion object {
-        private const val CHANNEL_ID = "headsup_channel"
-        private const val PERMISSION_REQUEST = 1
-
         init {
             System.loadLibrary("headsup")
         }
@@ -30,6 +22,8 @@ class MainActivity : Activity() {
     // Fungsi native (C++) yang diimplementasikan di native-lib.cpp
     external fun getNotificationTitle(): String
     external fun getNotificationBody(): String
+
+    private lateinit var statusText: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -41,82 +35,78 @@ class MainActivity : Activity() {
         }
 
         val title = TextView(this).apply {
-            text = "Heads-Up Notification Demo"
+            text = "Custom Notification Popup"
             textSize = 22f
             gravity = Gravity.CENTER
         }
 
-        val button = Button(this).apply {
-            text = "Tampilkan Notifikasi"
-            setOnClickListener { showHeadsUp() }
+        statusText = TextView(this).apply {
+            textSize = 15f
+            gravity = Gravity.CENTER
+        }
+
+        val btnListener = Button(this).apply {
+            text = "1. Izinkan akses notifikasi"
+            setOnClickListener {
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            }
+        }
+
+        val btnOverlay = Button(this).apply {
+            text = "2. Izinkan tampil di atas aplikasi"
+            setOnClickListener {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+            }
+        }
+
+        val btnTest = Button(this).apply {
+            text = "Tes popup"
+            setOnClickListener {
+                if (!Settings.canDrawOverlays(this@MainActivity)) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Berikan izin tampil di atas aplikasi dulu",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    OverlayPopup.show(
+                        applicationContext,
+                        "HeadsUp",
+                        getNotificationTitle(),
+                        getNotificationBody(),
+                        null
+                    )
+                }
+            }
         }
 
         layout.addView(title)
-        layout.addView(button)
+        layout.addView(statusText)
+        layout.addView(btnListener)
+        layout.addView(btnOverlay)
+        layout.addView(btnTest)
         setContentView(layout)
-
-        createChannel()
-        requestNotificationPermission()
     }
 
-    private fun createChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            // IMPORTANCE_HIGH inilah yang membuat notifikasi muncul sebagai heads-up
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Heads-up",
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = "Channel untuk notifikasi heads-up"
-            }
-            getSystemService(NotificationManager::class.java)
-                .createNotificationChannel(channel)
-        }
+    override fun onResume() {
+        super.onResume()
+        updateStatus()
     }
 
-    private fun requestNotificationPermission() {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), PERMISSION_REQUEST)
-        }
-    }
-
-    private fun showHeadsUp() {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            Toast.makeText(this, "Izin notifikasi belum diberikan", Toast.LENGTH_SHORT).show()
-            requestNotificationPermission()
-            return
-        }
-
-        val intent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val pendingIntent = PendingIntent.getActivity(
-            this,
-            0,
-            intent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+    private fun updateStatus() {
+        val enabledListeners = Settings.Secure.getString(
+            contentResolver,
+            "enabled_notification_listeners"
         )
+        val listenerOn = enabledListeners?.contains(packageName) == true
+        val overlayOn = Settings.canDrawOverlays(this)
 
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, CHANNEL_ID)
-        } else {
-            @Suppress("DEPRECATION")
-            Notification.Builder(this).setPriority(Notification.PRIORITY_HIGH)
-        }
-
-        val notification = builder
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle(getNotificationTitle())
-            .setContentText(getNotificationBody())
-            .setContentIntent(pendingIntent)
-            .setAutoCancel(true)
-            .build()
-
-        getSystemService(NotificationManager::class.java)
-            .notify(System.currentTimeMillis().toInt(), notification)
+        statusText.text = "Akses notifikasi: ${if (listenerOn) "AKTIF" else "BELUM"}\n" +
+                "Tampil di atas aplikasi: ${if (overlayOn) "AKTIF" else "BELUM"}"
     }
 }
