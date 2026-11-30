@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
@@ -162,7 +164,7 @@ class SearchViewModel : ViewModel() {
         suggestJob = viewModelScope.launch {
             delay(250)
             val remote = api.autocomplete(token).getOrNull().orEmpty()
-            val local = trie?.suggest(token, 8).orEmpty()
+            val local: List<String> = trie?.suggest(token, 8) ?: emptyList()
             _state.update { it.copy(suggestions = (remote + local).distinct().take(10)) }
         }
     }
@@ -199,8 +201,8 @@ fun SearchScreen(
 
         if (state.suggestions.isNotEmpty()) {
             Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 240.dp)) {
-                    androidx.compose.foundation.lazy.items(state.suggestions) { tag ->
+                LazyColumn(Modifier.heightIn(max = 240.dp)) {
+                    items(state.suggestions) { tag ->
                         Text(
                             text = tag,
                             modifier = Modifier
