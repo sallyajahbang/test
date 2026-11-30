@@ -161,7 +161,7 @@ class VideoRenderer(
 }
 
 /** Handle uniform/attribute dari satu program shader. */
-private class GlProgram(val id: Int) {
+internal class GlProgram(val id: Int) {
     val aPos = GLES20.glGetAttribLocation(id, "aPosition")
     val aTex = GLES20.glGetAttribLocation(id, "aTexCoord")
     val uMatrix = GLES20.glGetUniformLocation(id, "uSTMatrix")
@@ -171,7 +171,7 @@ private class GlProgram(val id: Int) {
     val uEffects = IntArray(UNIFORM_NAMES.size) { GLES20.glGetUniformLocation(id, UNIFORM_NAMES[it]) }
 }
 
-private fun buildProgram(vertex: String, fragment: String): Int {
+internal fun buildProgram(vertex: String, fragment: String): Int {
     val vs = compileShader(GLES20.GL_VERTEX_SHADER, vertex)
     val fs = compileShader(GLES20.GL_FRAGMENT_SHADER, fragment)
     val prog = GLES20.glCreateProgram()
@@ -181,7 +181,7 @@ private fun buildProgram(vertex: String, fragment: String): Int {
     return prog
 }
 
-private fun compileShader(type: Int, src: String): Int {
+internal fun compileShader(type: Int, src: String): Int {
     val shader = GLES20.glCreateShader(type)
     GLES20.glShaderSource(shader, src)
     GLES20.glCompileShader(shader)
@@ -191,7 +191,7 @@ private fun compileShader(type: Int, src: String): Int {
     return shader
 }
 
-private fun fragmentShader(oes: Boolean): String {
+internal fun fragmentShader(oes: Boolean): String {
     val header = if (oes) {
         "#extension GL_OES_EGL_image_external : require\nprecision mediump float;\nuniform samplerExternalOES uTexture;\n"
     } else {
@@ -201,7 +201,7 @@ private fun fragmentShader(oes: Boolean): String {
 }
 
 // x, y, u, v
-private val QUAD = floatArrayOf(
+internal val QUAD = floatArrayOf(
     -1f, -1f, 0f, 0f,
      1f, -1f, 1f, 0f,
     -1f,  1f, 0f, 1f,
@@ -209,7 +209,7 @@ private val QUAD = floatArrayOf(
 )
 
 // Gambar diupload dengan baris pertama di atas, jadi V dibalik
-private val IMAGE_MATRIX = floatArrayOf(
+internal val IMAGE_MATRIX = floatArrayOf(
     1f, 0f, 0f, 0f,
     0f, -1f, 0f, 0f,
     0f, 0f, 1f, 0f,
@@ -217,12 +217,12 @@ private val IMAGE_MATRIX = floatArrayOf(
 )
 
 // Urutan harus sama dengan urutan EffectKind
-private val UNIFORM_NAMES = listOf(
+internal val UNIFORM_NAMES = listOf(
     "uBrightness", "uContrast", "uSaturation", "uWarmth",
     "uVignette", "uGrayscale", "uInvert", "uBlur"
 )
 
-private const val VERTEX_SHADER = """
+internal const val VERTEX_SHADER = """
 attribute vec4 aPosition;
 attribute vec4 aTexCoord;
 uniform mat4 uSTMatrix;
@@ -235,7 +235,7 @@ void main() {
 """
 
 // Library efek custom: blur 5x5 gaussian, warna, vignette, grayscale, invers.
-private const val FRAGMENT_BODY = """
+internal const val FRAGMENT_BODY = """
 varying vec2 vTex;
 uniform float uBrightness;
 uniform float uContrast;

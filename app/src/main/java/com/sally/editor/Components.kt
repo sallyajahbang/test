@@ -57,7 +57,7 @@ import androidx.compose.ui.unit.sp
 
 enum class IconKind {
     BACK, PLAY, PAUSE, SKIP_START, TRIM, DUPLICATE, DELETE, EFFECT, ADD,
-    IMAGE, VIDEO, AUDIO, EYE, EYE_OFF, UP, DOWN, CLOSE, PENCIL, SPEAKER, MUTE, EXTRACT
+    IMAGE, VIDEO, AUDIO, EYE, EYE_OFF, UP, DOWN, CLOSE, PENCIL, SPEAKER, MUTE, EXTRACT, EXPORT
 }
 
 fun iconFor(type: MediaType): IconKind = when (type) {
@@ -215,6 +215,11 @@ private fun DrawScope.drawIcon(kind: IconKind, tint: Color) {
             speakerBody()
             drawPath(line(16f, 9f, 21f, 15f), tint, style = thin)
             drawPath(line(21f, 9f, 16f, 15f), tint, style = thin)
+        }
+        IconKind.EXPORT -> {
+            drawPath(line(4f, 14f, 4f, 20f, 20f, 20f, 20f, 14f), tint, style = thin)
+            drawPath(line(12f, 3f, 12f, 14f), tint, style = thin)
+            drawPath(line(7f, 8f, 12f, 3f, 17f, 8f), tint, style = thin)
         }
         IconKind.EXTRACT -> {
             drawPath(line(5f, 9f, 5f, 15f), tint, style = thin)

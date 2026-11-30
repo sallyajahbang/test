@@ -1,6 +1,10 @@
 package com.sally.editor
 
 import android.app.Application
+import android.content.ContentValues
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaCodec
@@ -12,6 +16,7 @@ import android.net.Uri
 import android.view.Surface
 import android.webkit.MimeTypeMap
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -66,6 +71,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var imageClipId: String? = null
     private var dirty = false
     private var scrubAcc = 0f
+
+    var exporting by mutableStateOf(false)
+        private set
+    var exportProgress by mutableFloatStateOf(0f)
+        private set
+    private var exportWorker: ProjectExporter? = null
 
     val current: Project?
         get() = projects.find { it.id == currentId }
@@ -460,10 +471,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         selectedClipId = newId
     }
 
+    /** Hapus klip terpilih. Layer yang jadi kosong ikut dihapus. */
     fun deleteSelected() {
         val id = selectedClipId ?: return
-        edit { p -> p.copy(layers = p.layers.map { l -> l.copy(clips = l.clips.filter { it.id != id }) }) }
+        edit { p ->
+            p.copy(layers = p.layers
+                .map { l -> l.copy(clips = l.clips.filter { it.id != id }) }
+                .filter { it.clips.isNotEmpty() })
+        }
         selectedClipId = null
+        selectedLayerId = null
     }
 
     fun toggleMuteSelected() {
@@ -672,6 +689,62 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         player.volume = if (visual?.muted == true) 0f else 1f
         player.playWhenReady = playing && visual != null && visual.kind == MediaType.VIDEO
         audioPlayer.playWhenReady = playing && audio != null
+    }
+
+    fun startExport() {
+        val p = current ?: return
+        if (exporting) return
+        if (p.durationMs <= 0L) {
+            say("Timeline kosong, tidak ada yang bisa dirender")
+            return
+        }
+        saveCurrent()
+        val app = getApplication<Application>()
+        val worker = ProjectExporter(app)
+        exportWorker = worker
+        exporting = true
+        exportProgress = 0f
+        viewModelScope.launch {
+            val dir = app.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: app.filesDir
+            val file = File(dir, "render_${System.currentTimeMillis()}.mp4")
+            val ok = withContext(Dispatchers.IO) {
+                worker.export(p, file) { pr -> viewModelScope.launch { exportProgress = pr } }
+            }
+            exporting = false
+            exportWorker = null
+            if (ok) {
+                val inGallery = withContext(Dispatchers.IO) { publishVideo(file, p.title) }
+                say(if (inGallery) "Video tersimpan di Movies/Sally" else "Video tersimpan di ${file.absolutePath}")
+            } else {
+                file.delete()
+                say(if (worker.cancelled) "Render dibatalkan" else "Render gagal")
+            }
+        }
+    }
+
+    fun cancelExport() {
+        exportWorker?.cancelled = true
+    }
+
+    /** Salin hasil render ke galeri (Movies/Sally). Hanya Android 10 ke atas. */
+    private fun publishVideo(file: File, title: String): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+        val resolver = getApplication<Application>().contentResolver
+        val safeTitle = title.replace(Regex("[^A-Za-z0-9 _-]"), "_").ifBlank { "video" }
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, "${safeTitle}_${System.currentTimeMillis()}.mp4")
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/Sally")
+            put(MediaStore.Video.Media.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+        val out = resolver.openOutputStream(uri) ?: return false
+        out.use { o -> file.inputStream().use { i -> i.copyTo(o) } }
+        values.clear()
+        values.put(MediaStore.Video.Media.IS_PENDING, 0)
+        resolver.update(uri, values, null, null)
+        file.delete()
+        return true
     }
 
     override fun onCleared() {

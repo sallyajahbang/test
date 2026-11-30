@@ -51,6 +51,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -87,6 +88,7 @@ fun EditorScreen(vm: AppViewModel, project: Project) {
     var showRename by remember { mutableStateOf(false) }
     var showEffects by remember { mutableStateOf(false) }
     var showAdd by remember { mutableStateOf(false) }
+    var showRender by remember { mutableStateOf(false) }
 
     val visual = vm.activeVisual
     val selected = vm.selectedClip
@@ -103,7 +105,8 @@ fun EditorScreen(vm: AppViewModel, project: Project) {
                 title = project.title,
                 subtitle = vm.notice ?: "${project.aspect.label} • ${project.fps} fps",
                 onBack = { vm.closeProject() },
-                onRename = { showRename = true }
+                onRename = { showRename = true },
+                onRender = { showRender = true }
             )
 
             PreviewArea(
@@ -187,6 +190,10 @@ fun EditorScreen(vm: AppViewModel, project: Project) {
         }
     }
 
+    if (showRender) {
+        RenderDialog(vm = vm, project = project, onDismiss = { showRender = false })
+    }
+
     if (showRename) {
         RenameDialog(
             initial = project.title,
@@ -197,7 +204,13 @@ fun EditorScreen(vm: AppViewModel, project: Project) {
 }
 
 @Composable
-private fun TopBar(title: String, subtitle: String, onBack: () -> Unit, onRename: () -> Unit) {
+private fun TopBar(
+    title: String,
+    subtitle: String,
+    onBack: () -> Unit,
+    onRename: () -> Unit,
+    onRender: () -> Unit
+) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -219,6 +232,12 @@ private fun TopBar(title: String, subtitle: String, onBack: () -> Unit, onRename
             Txt(title, size = 15, bold = true, maxLines = 1)
             Txt(subtitle, size = 11, color = Palette.Muted, maxLines = 1)
         }
+        Ico(
+            kind = IconKind.EXPORT,
+            tint = Palette.Text,
+            size = 20.dp,
+            modifier = Modifier.clickable(onClick = onRender).padding(10.dp)
+        )
         Ico(
             kind = IconKind.PENCIL,
             tint = Palette.Muted,
@@ -314,8 +333,8 @@ private fun Transport(
 }
 
 /**
- * Timeline dengan playhead tetap di tengah. Yang bergerak adalah isi timeline:
- * saat diputar, atau saat timeline di-drag ke kiri/kanan.
+ * Timeline dengan playhead tetap di tengah layar. Yang bergerak adalah isi timeline:
+ * saat diputar, atau saat di-drag. Header layer melayang di sisi kiri.
  */
 @Composable
 private fun TimelinePanel(vm: AppViewModel, project: Project, rowPx: Float) {
@@ -324,44 +343,35 @@ private fun TimelinePanel(vm: AppViewModel, project: Project, rowPx: Float) {
     val totalH = RULER_H + ROW_H * project.layers.size.toFloat()
     val contentW = msToDp(project.durationMs)
 
-    Column(
+    BoxWithConstraints(
         Modifier
             .fillMaxWidth()
             .height(TIMELINE_H)
             .background(Palette.Timeline)
-            .verticalScroll(vScroll)
-    ) {
-        Row(Modifier.fillMaxWidth().height(totalH)) {
-            Column(Modifier.width(HEADER_W).height(totalH)) {
-                Box(Modifier.width(HEADER_W).height(RULER_H).background(Palette.Bg))
-                project.layers.forEachIndexed { index, layer ->
-                    key(layer.id) {
-                        LayerHeader(
-                            vm = vm,
-                            layer = layer,
-                            tint = Palette.LayerColors[index % Palette.LayerColors.size],
-                            selected = layer.id == vm.selectedLayerId,
-                            rowPx = rowPx
-                        )
+            .clipToBounds()
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onHorizontalDrag = { change, dragAmount ->
+                        change.consume()
+                        // Jari ke kanan = isi timeline ikut ke kanan = waktu mundur
+                        vm.scrubBy(-(dragAmount / density.density) / PX_PER_SEC * 1000f)
                     }
-                }
+                )
             }
+    ) {
+        val centerDp = maxWidth / 2f
 
-            BoxWithConstraints(
+        // Isi timeline (ruler + lane), bergeser sesuai playhead
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(vScroll)
+        ) {
+            Box(
                 Modifier
-                    .weight(1f)
+                    .fillMaxWidth()
                     .height(totalH)
-                    .clipToBounds()
-                    .pointerInput(Unit) {
-                        detectHorizontalDragGestures(
-                            onHorizontalDrag = { change, dragAmount ->
-                                change.consume()
-                                vm.scrubBy((dragAmount / density.density) / PX_PER_SEC * 1000f)
-                            }
-                        )
-                    }
             ) {
-                val centerDp = maxWidth / 2f
                 Column(
                     Modifier
                         .offset(x = centerDp - msToDp(vm.playhead))
@@ -378,17 +388,41 @@ private fun TimelinePanel(vm: AppViewModel, project: Project, rowPx: Float) {
                         )
                     }
                 }
-                // Garis playhead tetap di tengah
-                Box(
-                    Modifier
-                        .align(Alignment.TopStart)
-                        .offset(x = centerDp - 1.dp)
-                        .width(2.dp)
-                        .fillMaxHeight()
-                        .background(Palette.Accent)
-                )
             }
         }
+
+        // Header layer melayang di kiri (ikut scroll vertikal)
+        Column(
+            Modifier
+                .align(Alignment.TopStart)
+                .width(HEADER_W)
+                .fillMaxHeight()
+                .background(Palette.Bg.copy(alpha = 0.9f))
+                .verticalScroll(vScroll)
+        ) {
+            Box(Modifier.width(HEADER_W).height(RULER_H))
+            project.layers.forEachIndexed { index, layer ->
+                key(layer.id) {
+                    LayerHeader(
+                        vm = vm,
+                        layer = layer,
+                        tint = Palette.LayerColors[index % Palette.LayerColors.size],
+                        selected = layer.id == vm.selectedLayerId,
+                        rowPx = rowPx
+                    )
+                }
+            }
+        }
+
+        // Garis playhead tepat di tengah layar
+        Box(
+            Modifier
+                .align(Alignment.TopStart)
+                .offset(x = centerDp - 1.dp)
+                .width(2.dp)
+                .fillMaxHeight()
+                .background(Palette.Accent)
+        )
     }
 }
 
@@ -629,6 +663,52 @@ private fun EffectsSheet(vm: AppViewModel, clip: Clip?, onClose: () -> Unit) {
                     available.forEach { kind ->
                         ChipButton(text = "+ ${kind.label}", onClick = { vm.addEffect(kind) })
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RenderDialog(vm: AppViewModel, project: Project, onDismiss: () -> Unit) {
+    val (w, h) = outputSizeFor(project.aspect)
+    Dialog(onDismissRequest = { if (!vm.exporting) onDismiss() }) {
+        DialogCard {
+            Txt("Render video", size = 18, bold = true)
+            Spacer(Modifier.height(8.dp))
+            Txt("${w}x$h • ${project.fps} fps • ${formatTime(project.durationMs)}", size = 13, color = Palette.Muted)
+            Spacer(Modifier.height(6.dp))
+            Txt(
+                "Hasil berupa MP4 (H.264) tanpa audio. Render berjalan frame per frame, jadi bisa butuh waktu.",
+                size = 12,
+                color = Palette.Muted
+            )
+            if (vm.exporting) {
+                Spacer(Modifier.height(16.dp))
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(Palette.Stroke)
+                ) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth(vm.exportProgress.coerceIn(0f, 1f))
+                            .height(6.dp)
+                            .background(Palette.Accent)
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Txt("${(vm.exportProgress * 100f).toInt()}%", size = 12, color = Palette.Muted)
+            }
+            Spacer(Modifier.height(18.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                if (vm.exporting) {
+                    TextAction("Batalkan") { vm.cancelExport() }
+                } else {
+                    TextAction("Tutup") { onDismiss() }
+                    TextAction("Render", primary = true) { vm.startExport() }
                 }
             }
         }
