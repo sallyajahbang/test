@@ -1,9 +1,12 @@
-cmake_minimum_required(VERSION 3.22.1)
-project("sally_native")
+cmake_minimum_required(VERSION 3.22)
+project(sallynative CXX)
 
-add_library(sally_native SHARED native-lib.cpp)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-find_library(log-lib log)
-find_library(jnigraphics-lib jnigraphics)
+add_library(sallynative SHARED
+    native_lib.cpp
+    trie.cpp
+)
 
-target_link_libraries(sally_native ${log-lib} ${jnigraphics-lib})
+target_include_directories(sallynative PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
