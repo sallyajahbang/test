@@ -1,12 +1,9 @@
-cmake_minimum_required(VERSION 3.22)
-project(sallynative CXX)
+cmake_minimum_required(VERSION 3.22.1)
 
-set(CMAKE_CXX_STANDARD 17)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
+project("headsup")
 
-add_library(sallynative SHARED
-    native_lib.cpp
-    trie.cpp
-)
+add_library(headsup SHARED native-lib.cpp)
 
-target_include_directories(sallynative PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+find_library(log-lib log)
+
+target_link_libraries(headsup ${log-lib})
