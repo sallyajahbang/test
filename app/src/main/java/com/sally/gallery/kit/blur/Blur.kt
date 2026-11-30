@@ -199,12 +199,14 @@ fun BlurSource(
  * @param cornerRadius radius sudut komponen
  * @param lens seberapa besar tepi diperbesar untuk efek distorsi
  * @param tint warna tipis di atas blur
+ * @param circle kalau true, sudut dibuat setengah lebar/tinggi terkecil (lingkaran atau kapsul)
  */
 @Composable
 fun Modifier.blurBackdrop(
     cornerRadius: Dp = 14.dp,
     lens: Dp = 10.dp,
     tint: Color = Color(0x2EFFFFFF),
+    circle: Boolean = false,
 ): Modifier {
     val source = LocalBlurSource.current
     val view = LocalView.current
@@ -245,8 +247,9 @@ fun Modifier.blurBackdrop(
             val srcW = ((size.width - 2 * lensPx) * k).roundToInt().coerceIn(1, snap.width - left)
             val srcH = ((size.height - 2 * lensPx) * k).roundToInt().coerceIn(1, snap.height - top)
 
+            val cornerPx = if (circle) minOf(size.width, size.height) / 2f else radiusPx
             val path = Path().apply {
-                addRoundRect(RoundRect(0f, 0f, size.width, size.height, CornerRadius(radiusPx)))
+                addRoundRect(RoundRect(0f, 0f, size.width, size.height, CornerRadius(cornerPx)))
             }
             val dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt())
 

@@ -45,6 +45,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.sally.gallery.kit.Glyph
+import com.sally.gallery.kit.blur.blurBackdrop
 import com.sally.gallery.kit.Kit
 import com.sally.gallery.kit.KitIconButton
 import com.sally.gallery.kit.KitSpinner
@@ -183,6 +184,7 @@ private fun SeekBar(progress: Float, onSeek: (Float) -> Unit) {
         Modifier
             .fillMaxWidth()
             .height(24.dp)
+            .blurBackdrop(12.dp, lens = 0.dp, tint = Color(0x33000000))
             .onSizeChanged { width = it.width.toFloat().coerceAtLeast(1f) }
             .pointerInput(Unit) {
                 detectTapGestures { offset -> onSeek((offset.x / width).coerceIn(0f, 1f)) }

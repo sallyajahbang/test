@@ -3,6 +3,10 @@ package com.sally.gallery.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -200,68 +204,89 @@ fun FeedScreen(
 
     LaunchedEffect(Unit) { vm.start(initialQuery) }
 
-    Column(
+    val density = LocalDensity.current
+    var headerPx by remember { mutableIntStateOf(0) }
+    val headerHeight = with(density) { headerPx.toDp() }
+
+    Box(
         Modifier
             .fillMaxSize()
             .background(Kit.colors.background)
-            .statusBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .statusBarsPadding(),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            KitSearchField(
-                value = s.query,
-                onValueChange = vm::onQueryChange,
-                onSubmit = vm::submit,
-                onClear = vm::clearQuery,
-                modifier = Modifier.weight(1f),
-            )
-            Spacer(Modifier.width(8.dp))
-            KitIconButton(Glyph.FILTER, onClick = { showFilter = true })
-        }
-
-        if (s.suggestions.isNotEmpty()) {
-            Spacer(Modifier.height(8.dp))
-            // Popup saran tag mengambang di bawah search bar, jadi container-nya yang diblur.
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .blurBackdrop(14.dp, tint = Kit.colors.surface.copy(alpha = 0.5f))
-                    .padding(6.dp)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                s.suggestions.forEach { tag ->
-                    KitChip(tag) { vm.pickSuggestion(tag) }
-                }
-            }
-        }
-
-        Spacer(Modifier.height(10.dp))
-        val header = if (s.searchedTerms.isEmpty()) "Terbaru" else "Hasil: ${s.searchedTerms.joinToString(", ")}"
-        KitText(header, Kit.type.title, Kit.colors.text)
-        KitText(
-            "${s.sort.label} • ${s.time.label} • ${s.media.label}",
-            Kit.type.caption,
-            Kit.colors.textMuted,
-        )
-        Spacer(Modifier.height(8.dp))
-
         val error = s.error
         if (error != null && s.raw.isEmpty()) {
-            ErrorState(message = error, onRetry = vm::retry)
+            Box(Modifier.fillMaxSize().padding(top = headerHeight + 8.dp)) {
+                ErrorState(message = error, onRetry = vm::retry)
+            }
         } else {
             PostGrid(
                 posts = s.visible,
                 state = vm.gridState,
                 onClick = onPost,
+                topPadding = headerHeight + 8.dp,
                 footer = {
                     when {
-                        s.loading -> KitSpinner(Modifier.padding(16.dp).height(28.dp))
+                        s.loading -> KitSpinner(Modifier.padding(16.dp).size(28.dp))
                         s.hasMore && s.raw.isNotEmpty() -> KitButton("Muat lebih banyak", vm::loadMore, Modifier.padding(12.dp))
                         s.raw.isEmpty() -> KitText("Tidak ada hasil", Kit.type.body, Kit.colors.textMuted, Modifier.padding(16.dp))
                     }
                 },
             )
+        }
+
+        // Header sticky di atas dan mengambang: search bar, tombol filter, popup saran, dan judul.
+        // Bagian di antaranya transparan, jadi hasil grid tetap terlihat di belakangnya.
+        Column(
+            Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .onSizeChanged { headerPx = it.height }
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                KitSearchField(
+                    value = s.query,
+                    onValueChange = vm::onQueryChange,
+                    onSubmit = vm::submit,
+                    onClear = vm::clearQuery,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                KitIconButton(Glyph.FILTER, onClick = { showFilter = true })
+            }
+
+            if (s.suggestions.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                // Popup saran tag mengambang di bawah search bar, jadi container-nya yang diblur.
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .blurBackdrop(14.dp, tint = Kit.colors.surface.copy(alpha = 0.5f))
+                        .padding(6.dp)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    s.suggestions.forEach { tag ->
+                        KitChip(tag) { vm.pickSuggestion(tag) }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            val title = if (s.searchedTerms.isEmpty()) "Terbaru" else "Hasil: ${s.searchedTerms.joinToString(", ")}"
+            Column(
+                Modifier
+                    .blurBackdrop(14.dp, tint = Kit.colors.surface.copy(alpha = 0.45f))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                KitText(title, Kit.type.title, Kit.colors.text)
+                KitText(
+                    "${s.sort.label} • ${s.time.label} • ${s.media.label}",
+                    Kit.type.caption,
+                    Kit.colors.textMuted,
+                )
+            }
         }
     }
 

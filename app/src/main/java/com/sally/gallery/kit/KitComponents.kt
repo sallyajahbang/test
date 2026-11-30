@@ -233,6 +233,7 @@ fun KitRadioRow(label: String, selected: Boolean, onClick: () -> Unit) {
     }
 }
 
+/** Indikator loading: lingkaran blur dengan busur yang berputar. */
 @Composable
 fun KitSpinner(modifier: Modifier = Modifier.size(28.dp)) {
     val transition = rememberInfiniteTransition(label = "spinner")
@@ -243,18 +244,22 @@ fun KitSpinner(modifier: Modifier = Modifier.size(28.dp)) {
         label = "spinner-angle",
     )
     val color = Kit.colors.accent
-    Canvas(modifier) {
-        val inset = size.minDimension * 0.08f
-        rotate(angle) {
-            drawArc(
-                color = color,
-                startAngle = 0f,
-                sweepAngle = 270f,
-                useCenter = false,
-                topLeft = Offset(inset, inset),
-                size = Size(size.width - 2 * inset, size.height - 2 * inset),
-                style = Stroke(width = size.minDimension * 0.12f, cap = StrokeCap.Round),
-            )
+    Box(
+        modifier.blurBackdrop(lens = 0.dp, tint = Kit.colors.surface.copy(alpha = 0.45f), circle = true),
+    ) {
+        Canvas(Modifier.fillMaxSize().padding(6.dp)) {
+            val inset = size.minDimension * 0.08f
+            rotate(angle) {
+                drawArc(
+                    color = color,
+                    startAngle = 0f,
+                    sweepAngle = 270f,
+                    useCenter = false,
+                    topLeft = Offset(inset, inset),
+                    size = Size(size.width - 2 * inset, size.height - 2 * inset),
+                    style = Stroke(width = size.minDimension * 0.12f, cap = StrokeCap.Round),
+                )
+            }
         }
     }
 }

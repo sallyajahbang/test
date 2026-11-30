@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,6 +37,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.sally.gallery.data.MediaFilter
@@ -64,12 +66,15 @@ fun PostGrid(
     posts: List<Post>,
     state: LazyGridState,
     onClick: (Post, Rect) -> Unit,
+    topPadding: Dp,
     footer: @Composable () -> Unit,
 ) {
     LazyVerticalGrid(
         columns = GridCells.Adaptive(150.dp),
         state = state,
         modifier = Modifier.fillMaxSize(),
+        // Ruang di atas agar item pertama tidak tertutup header yang mengambang.
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = topPadding, bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
