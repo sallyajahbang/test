@@ -128,17 +128,23 @@ class BlurSourceState internal constructor(context: Context) {
         val w = view.width / DOWNSCALE
         val h = view.height / DOWNSCALE
         if (w <= 0 || h <= 0) return
-        val target = engine.target(w, h)
-        target.eraseColor(0)
-        recording = true
+        // Gagal menangkap blur tidak boleh menutup app. Efeknya hanya hilang untuk frame ini.
         try {
-            val canvas = Canvas(target)
-            canvas.scale(1f / DOWNSCALE, 1f / DOWNSCALE)
-            view.draw(canvas)
-        } finally {
-            recording = false
+            val target = engine.target(w, h)
+            target.eraseColor(0)
+            recording = true
+            try {
+                val canvas = Canvas(target)
+                canvas.scale(1f / DOWNSCALE, 1f / DOWNSCALE)
+                view.draw(canvas)
+            } finally {
+                recording = false
+            }
+            snapshot = engine.blur(MAX_RADIUS).asImageBitmap()
+        } catch (e: Exception) {
+            android.util.Log.w("SallyBlur", "Snapshot blur dilewati", e)
+            snapshot = null
         }
-        snapshot = engine.blur(MAX_RADIUS).asImageBitmap()
     }
 
     internal fun release() = engine.destroy()

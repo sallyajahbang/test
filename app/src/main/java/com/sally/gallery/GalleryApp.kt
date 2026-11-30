@@ -16,6 +16,8 @@ class GalleryApp : Application(), ImageLoaderFactory {
         return ImageLoader.Builder(this)
             // Gambar ikut lewat client yang sama, jadi DNS-over-HTTPS berlaku juga untuk thumbnail.
             .callFactory(Network.client)
+            // Hardware bitmap tidak bisa digambar ke software canvas, dan snapshot blur memakai itu.
+            .allowHardware(false)
             .memoryCache {
                 MemoryCache.Builder(this)
                     .maxSizePercent(0.25)
