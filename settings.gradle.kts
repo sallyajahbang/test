@@ -5,6 +5,5 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories { google(); mavenCentral() }
 }
-rootProject.name = "SallyDrive"
+rootProject.name = "Sally"
 include(":app")
-include(":sallyblur")
