@@ -322,26 +322,21 @@ fun DialogCard(content: @Composable ColumnScope.() -> Unit) {
     )
 }
 
-/** Panel bawah untuk menu (efek, tambah media) di atas backdrop blur. */
+/** Panel bawah untuk menu (efek, tambah media). */
 @Composable
 fun SheetScaffold(onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    val backdrop = LocalBlurBackdrop.current.image
-    Box(Modifier.fillMaxSize().clickable(onClick = onClose)) {
-        if (backdrop != null) {
-            Image(
-                bitmap = backdrop,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-        Box(Modifier.fillMaxSize().background(Palette.Bg.copy(alpha = if (backdrop != null) 0.35f else 0.5f)))
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.5f))
+            .clickable(onClick = onClose)
+    ) {
         Column(
             Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-                .background(Palette.Panel.copy(alpha = 0.92f))
+                .background(Palette.Panel)
                 .clickable(onClick = {})
                 .navigationBarsPadding()
                 .padding(20.dp),

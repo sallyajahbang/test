@@ -51,6 +51,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -88,7 +89,6 @@ fun EditorScreen(vm: AppViewModel, project: Project) {
     var showEffects by remember { mutableStateOf(false) }
     var showAdd by remember { mutableStateOf(false) }
     var showRender by remember { mutableStateOf(false) }
-    val backdrop = LocalBlurBackdrop.current
 
     val visual = vm.activeVisual
     val selected = vm.selectedClip
@@ -105,8 +105,8 @@ fun EditorScreen(vm: AppViewModel, project: Project) {
                 title = project.title,
                 subtitle = vm.notice ?: "${project.aspect.label} • ${project.fps} fps",
                 onBack = { vm.closeProject() },
-                onRename = { backdrop.present { showRename = true } },
-                onRender = { backdrop.present { showRender = true } }
+                onRename = { showRename = true },
+                onRender = { showRender = true }
             )
 
             PreviewArea(
@@ -134,7 +134,7 @@ fun EditorScreen(vm: AppViewModel, project: Project) {
                     .background(Palette.Panel.copy(alpha = 0.85f))
             ) {
                 ToolItem(icon = IconKind.ADD, label = "Tambah", modifier = Modifier.weight(1f)) {
-                    backdrop.present { showAdd = true }
+                    showAdd = true
                 }
                 ToolItem(icon = IconKind.TRIM, label = "Potong", modifier = Modifier.weight(1f)) {
                     vm.splitAtPlayhead()
@@ -166,7 +166,7 @@ fun EditorScreen(vm: AppViewModel, project: Project) {
                 ) { vm.extractAudioFromSelected() }
                 ToolItem(icon = IconKind.EFFECT, label = "Efek", modifier = Modifier.weight(1f)) {
                     if (selected == null) vm.selectAtPlayhead()
-                    backdrop.present { showEffects = true }
+                    showEffects = true
                 }
             }
         }
@@ -256,10 +256,13 @@ private fun PreviewArea(
     empty: Boolean,
     modifier: Modifier
 ) {
-    Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        AmbientBlur(view = glView, modifier = Modifier.fillMaxSize())
-        Box(Modifier.fillMaxSize().background(Palette.Bg.copy(alpha = 0.4f)))
-        Box(Modifier.aspectRatio(aspect.ratio).background(Color.Black)) {
+    BoxWithConstraints(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        // Hitung ukuran 16:9 (atau rasio lain) yang muat di area, supaya SurfaceView
+        // tidak meluber dan menutupi panel di atasnya.
+        val fitW = minOf(maxWidth.value, maxHeight.value * aspect.ratio)
+        val w = fitW.dp
+        val h = (fitW / aspect.ratio).dp
+        Box(Modifier.size(w, h).background(Color.Black)) {
             AndroidView(
                 factory = { glView },
                 update = { view -> applyPreview(view, visual, image) },
@@ -674,7 +677,7 @@ private fun EffectsSheet(vm: AppViewModel, clip: Clip?, onClose: () -> Unit) {
 @Composable
 private fun RenderDialog(vm: AppViewModel, project: Project, onDismiss: () -> Unit) {
     val (w, h) = outputSizeFor(project.aspect)
-    BlurDialog(onDismissRequest = { if (!vm.exporting) onDismiss() }) {
+    Dialog(onDismissRequest = { if (!vm.exporting) onDismiss() }) {
         DialogCard {
             Txt("Render video", size = 18, bold = true)
             Spacer(Modifier.height(8.dp))

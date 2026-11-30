@@ -35,12 +35,12 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 
 @Composable
 fun HomeScreen(vm: AppViewModel, onOpen: (String) -> Unit) {
     var showCreate by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<Project?>(null) }
-    val backdrop = LocalBlurBackdrop.current
 
     Box(
         Modifier
@@ -69,7 +69,7 @@ fun HomeScreen(vm: AppViewModel, onOpen: (String) -> Unit) {
                         ProjectRow(
                             p = p,
                             onOpen = { onOpen(p.id) },
-                            onRename = { backdrop.present { renaming = p } }
+                            onRename = { renaming = p }
                         )
                     }
                 }
@@ -83,7 +83,7 @@ fun HomeScreen(vm: AppViewModel, onOpen: (String) -> Unit) {
                 .size(58.dp)
                 .clip(CircleShape)
                 .background(Palette.Accent)
-                .clickable { backdrop.present { showCreate = true } },
+                .clickable { showCreate = true },
             contentAlignment = Alignment.Center
         ) {
             Ico(kind = IconKind.ADD, tint = Palette.Bg, size = 26.dp)
@@ -173,7 +173,7 @@ fun CreateProjectDialog(onDismiss: () -> Unit, onCreate: (String, AspectRatio, I
     var aspect by remember { mutableStateOf(AspectRatio.LANDSCAPE_16_9) }
     var fps by remember { mutableIntStateOf(30) }
 
-    BlurDialog(onDismissRequest = onDismiss) {
+    Dialog(onDismissRequest = onDismiss) {
         DialogCard {
             Txt("Proyek baru", size = 20, bold = true)
             Spacer(Modifier.height(16.dp))
@@ -214,7 +214,7 @@ fun CreateProjectDialog(onDismiss: () -> Unit, onCreate: (String, AspectRatio, I
 fun RenameDialog(initial: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
     var text by remember { mutableStateOf(initial) }
 
-    BlurDialog(onDismissRequest = onDismiss) {
+    Dialog(onDismissRequest = onDismiss) {
         DialogCard {
             Txt("Ubah nama proyek", size = 18, bold = true)
             Spacer(Modifier.height(14.dp))

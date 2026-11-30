@@ -13,6 +13,7 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.net.Uri
+import android.util.Log
 import android.view.Surface
 import android.webkit.MimeTypeMap
 import androidx.compose.runtime.getValue
@@ -38,6 +39,7 @@ import java.nio.ByteBuffer
 import java.util.UUID
 
 private const val IMAGE_DEFAULT_MS = 5000L
+private const val LOG_TAG = "Sally"
 private val VISUAL_KINDS = setOf(MediaType.VIDEO, MediaType.IMAGE)
 private val AUDIO_KINDS = setOf(MediaType.AUDIO)
 private val ALL_KINDS = setOf(MediaType.VIDEO, MediaType.IMAGE, MediaType.AUDIO)
@@ -105,7 +107,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 last = now
-                syncPreview()
+                try {
+                    syncPreview()
+                } catch (e: Exception) {
+                    Log.e(LOG_TAG, "Sinkron preview gagal", e)
+                }
             }
         }
     }
@@ -337,9 +343,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun ensureThumb(clip: Clip) {
         if (clip.kind == MediaType.AUDIO || clipThumbs.containsKey(clip.id) || !thumbsPending.add(clip.id)) return
         viewModelScope.launch {
-            val bmp = withContext(Dispatchers.IO) { makeThumb(clip, 120) }
-            if (bmp != null) clipThumbs[clip.id] = bmp.asImageBitmap()
-            thumbsPending.remove(clip.id)
+            try {
+                val bmp = withContext(Dispatchers.IO) { runCatching { makeThumb(clip, 120) }.getOrNull() }
+                if (bmp != null) clipThumbs[clip.id] = bmp.asImageBitmap()
+            } finally {
+                thumbsPending.remove(clip.id)
+            }
         }
     }
 
@@ -354,56 +363,65 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun addMedia(uri: Uri, kind: MediaType) {
         viewModelScope.launch {
-            val local = withContext(Dispatchers.IO) { copyToStorage(uri, kind) }
-            if (local == null) {
-                say("Gagal membaca file")
-                return@launch
+            try {
+                addMediaInternal(uri, kind)
+            } catch (e: Exception) {
+                Log.e(LOG_TAG, "Gagal menambah media", e)
+                say("Gagal menambah ${kind.label.lowercase()}")
             }
-            val info = withContext(Dispatchers.IO) { readInfo(local, kind) }
-            if (info == null) {
-                say("Format file tidak didukung")
-                return@launch
-            }
-            val p = current ?: return@launch
-            val clipId = UUID.randomUUID().toString()
-            val base = Clip(
-                id = clipId,
-                uri = local.toString(),
-                name = uri.lastPathSegment?.substringAfterLast('/') ?: kind.label,
-                startMs = playhead,
-                inMs = 0L,
-                durationMs = info.durationMs,
-                width = info.width,
-                height = info.height,
-                kind = kind
-            )
-            val target = p.layers.find { it.id == selectedLayerId }?.takeIf { it.type == kind }
-            if (target == null) {
-                val count = p.layers.count { it.type == kind } + 1
-                val layer = Layer(
-                    id = UUID.randomUUID().toString(),
-                    name = "${kind.label} $count",
-                    type = kind,
-                    clips = listOf(base)
-                )
-                edit { it.copy(layers = listOf(layer) + it.layers) }
-                selectedLayerId = layer.id
-            } else {
-                edit { p2 ->
-                    p2.copy(layers = p2.layers.map { l ->
-                        if (l.id == target.id) {
-                            l.copy(clips = l.clips + base.copy(
-                                startMs = freeStart(l.clips, playhead, info.durationMs)
-                            ))
-                        } else {
-                            l
-                        }
-                    })
-                }
-                selectedLayerId = target.id
-            }
-            selectedClipId = clipId
         }
+    }
+
+    private suspend fun addMediaInternal(uri: Uri, kind: MediaType) {
+        val local = withContext(Dispatchers.IO) { copyToStorage(uri, kind) }
+        if (local == null) {
+            say("Gagal membaca file")
+            return
+        }
+        val info = withContext(Dispatchers.IO) { readInfo(local, kind) }
+        if (info == null) {
+            say("Format file tidak didukung")
+            return
+        }
+        val p = current ?: return
+        val clipId = UUID.randomUUID().toString()
+        val base = Clip(
+            id = clipId,
+            uri = local.toString(),
+            name = uri.lastPathSegment?.substringAfterLast('/') ?: kind.label,
+            startMs = playhead,
+            inMs = 0L,
+            durationMs = info.durationMs,
+            width = info.width,
+            height = info.height,
+            kind = kind
+        )
+        val target = p.layers.find { it.id == selectedLayerId }?.takeIf { it.type == kind }
+        if (target == null) {
+            val count = p.layers.count { it.type == kind } + 1
+            val layer = Layer(
+                id = UUID.randomUUID().toString(),
+                name = "${kind.label} $count",
+                type = kind,
+                clips = listOf(base)
+            )
+            edit { it.copy(layers = listOf(layer) + it.layers) }
+            selectedLayerId = layer.id
+        } else {
+            edit { p2 ->
+                p2.copy(layers = p2.layers.map { l ->
+                    if (l.id == target.id) {
+                        l.copy(clips = l.clips + base.copy(
+                            startMs = freeStart(l.clips, playhead, info.durationMs)
+                        ))
+                    } else {
+                        l
+                    }
+                })
+            }
+            selectedLayerId = target.id
+        }
+        selectedClipId = clipId
     }
 
     fun selectClip(clipId: String) {
@@ -648,7 +666,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         imageClipId = clip.id
         previewImage = null
         viewModelScope.launch {
-            val bmp = withContext(Dispatchers.IO) { decodeImage(Uri.parse(clip.uri)) }
+            val bmp = withContext(Dispatchers.IO) { runCatching { decodeImage(Uri.parse(clip.uri)) }.getOrNull() }
             if (imageClipId == clip.id) previewImage = bmp
         }
     }
