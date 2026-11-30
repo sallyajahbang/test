@@ -9,12 +9,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sally.launcher.ui.LauncherRoot
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
 
@@ -27,11 +24,9 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
-                val context = LocalContext.current
-                val apps by produceState(initialValue = emptyList<AppItem>()) {
-                    value = withContext(Dispatchers.IO) { AppRepository.loadApps(context) }
-                }
-                LauncherRoot(apps = apps, homeTick = homeTick)
+                val apps by AppCache.apps.collectAsStateWithLifecycle()
+                val wallpaper by WallpaperCache.wallpaper.collectAsStateWithLifecycle()
+                LauncherRoot(apps = apps, wallpaper = wallpaper, homeTick = homeTick)
             }
         }
     }

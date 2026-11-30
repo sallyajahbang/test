@@ -30,7 +30,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
@@ -38,7 +37,6 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.graphics.drawable.toBitmap
 import com.sally.launcher.AppItem
 
 @Composable
@@ -96,9 +94,7 @@ fun AppIcon(
     modifier: Modifier = Modifier,
     showLabel: Boolean = true
 ) {
-    val bitmap = remember(app.componentName) {
-        app.icon.toBitmap(192, 192).asImageBitmap()
-    }
+    val bitmap = app.bitmap
     val scale = remember { Animatable(1f) }
     var iconBounds by remember { mutableStateOf(Rect.Zero) }
 

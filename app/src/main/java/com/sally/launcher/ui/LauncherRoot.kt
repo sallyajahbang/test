@@ -1,6 +1,7 @@
 package com.sally.launcher.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
@@ -20,7 +21,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -34,7 +37,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 @Composable
-fun LauncherRoot(apps: List<AppItem>, homeTick: Int) {
+fun LauncherRoot(
+    apps: List<AppItem>,
+    wallpaper: ImageBitmap?,
+    homeTick: Int
+) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val view = LocalView.current
@@ -42,7 +49,6 @@ fun LauncherRoot(apps: List<AppItem>, homeTick: Int) {
 
     // 0f = beranda, 1f = app drawer terbuka
     val drawer = remember { SpringValue(0f) }
-    // Animasi masuk beranda saat kembali dari app
     val intro = remember { SpringValue(1f) }
     val jobRef = remember { mutableStateOf<Job?>(null) }
     var heightPx by remember { mutableFloatStateOf(1f) }
@@ -78,6 +84,7 @@ fun LauncherRoot(apps: List<AppItem>, homeTick: Int) {
     Box(
         Modifier
             .fillMaxSize()
+            // Cadangan jika wallpaper sistem tidak bisa dibaca
             .background(
                 Brush.verticalGradient(listOf(Color(0xFF1E3C72), Color(0xFF2A5298)))
             )
@@ -100,6 +107,16 @@ fun LauncherRoot(apps: List<AppItem>, homeTick: Int) {
                 }
             )
     ) {
+        // Wallpaper sistem, tetap di belakang dan tidak ikut animasi beranda
+        if (wallpaper != null) {
+            Image(
+                bitmap = wallpaper,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
         Box(
             Modifier
                 .fillMaxSize()
