@@ -32,8 +32,7 @@ enum class EffectKind(
     WARMTH("Kehangatan", -1f, 1f, 0f, 0.4f),
     VIGNETTE("Vignette", 0f, 1f, 0f, 0.5f),
     GRAYSCALE("Hitam putih", 0f, 1f, 0f, 1f),
-    INVERT("Invers", 0f, 1f, 0f, 1f),
-    BLUR("Blur", 0f, 12f, 0f, 4f)
+    INVERT("Invers", 0f, 1f, 0f, 1f)
 }
 
 data class Clip(

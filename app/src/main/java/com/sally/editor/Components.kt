@@ -1,6 +1,7 @@
 package com.sally.editor
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -47,6 +48,7 @@ import androidx.compose.ui.graphics.drawscope.DrawStyle
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -314,27 +316,32 @@ fun DialogCard(content: @Composable ColumnScope.() -> Unit) {
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
-            .background(Palette.Panel)
+            .background(Palette.Panel.copy(alpha = 0.92f))
             .padding(20.dp),
         content = content
     )
 }
 
-/** Panel bawah untuk menu (efek, tambah media). */
+/** Panel bawah untuk menu (efek, tambah media) di atas backdrop blur. */
 @Composable
 fun SheetScaffold(onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.5f))
-            .clickable(onClick = onClose)
-    ) {
+    val backdrop = LocalBlurBackdrop.current.image
+    Box(Modifier.fillMaxSize().clickable(onClick = onClose)) {
+        if (backdrop != null) {
+            Image(
+                bitmap = backdrop,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        Box(Modifier.fillMaxSize().background(Palette.Bg.copy(alpha = if (backdrop != null) 0.35f else 0.5f)))
         Column(
             Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-                .background(Palette.Panel)
+                .background(Palette.Panel.copy(alpha = 0.92f))
                 .clickable(onClick = {})
                 .navigationBarsPadding()
                 .padding(20.dp),

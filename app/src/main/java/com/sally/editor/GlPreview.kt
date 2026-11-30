@@ -219,7 +219,7 @@ internal val IMAGE_MATRIX = floatArrayOf(
 // Urutan harus sama dengan urutan EffectKind
 internal val UNIFORM_NAMES = listOf(
     "uBrightness", "uContrast", "uSaturation", "uWarmth",
-    "uVignette", "uGrayscale", "uInvert", "uBlur"
+    "uVignette", "uGrayscale", "uInvert"
 )
 
 internal const val VERTEX_SHADER = """
@@ -244,30 +244,9 @@ uniform float uWarmth;
 uniform float uVignette;
 uniform float uGrayscale;
 uniform float uInvert;
-uniform float uBlur;
-uniform vec2 uTexel;
-
-vec3 sampleScene(vec2 uv) {
-    if (uBlur <= 0.0) {
-        return texture2D(uTexture, uv).rgb;
-    }
-    vec3 acc = vec3(0.0);
-    float wsum = 0.0;
-    float spread = uBlur * 0.5;
-    for (int i = -2; i <= 2; i++) {
-        for (int j = -2; j <= 2; j++) {
-            float fi = float(i);
-            float fj = float(j);
-            float w = exp(-(fi * fi + fj * fj) / 4.0);
-            acc += texture2D(uTexture, uv + vec2(fi, fj) * uTexel * spread).rgb * w;
-            wsum += w;
-        }
-    }
-    return acc / wsum;
-}
 
 void main() {
-    vec3 rgb = sampleScene(vTex);
+    vec3 rgb = texture2D(uTexture, vTex).rgb;
     rgb = (rgb - 0.5) * uContrast + 0.5 + uBrightness;
     float luma = dot(rgb, vec3(0.299, 0.587, 0.114));
     rgb = mix(vec3(luma), rgb, uSaturation);

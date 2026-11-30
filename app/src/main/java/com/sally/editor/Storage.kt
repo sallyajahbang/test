@@ -92,7 +92,7 @@ private fun JSONObject.toClip(): Clip {
         val keys = fxObj.keys()
         while (keys.hasNext()) {
             val k = keys.next()
-            fx[EffectKind.valueOf(k)] = fxObj.getDouble(k).toFloat()
+            runCatching { EffectKind.valueOf(k) }.getOrNull()?.let { fx[it] = fxObj.getDouble(k).toFloat() }
         }
     }
     return Clip(
