@@ -79,7 +79,7 @@ fun BlurDialog(onDismissRequest: () -> Unit, content: @Composable () -> Unit) {
     val backdrop = LocalBlurBackdrop.current
     Dialog(
         onDismissRequest = onDismissRequest,
-        properties = DialogProperties(usePlatformDefaultWidth = false, dimAmount = 0f)
+        properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         val view = LocalView.current
         DisposableEffect(view) {
