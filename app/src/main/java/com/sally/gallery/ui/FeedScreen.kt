@@ -2,7 +2,6 @@ package com.sally.gallery.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -140,22 +139,26 @@ class FeedViewModel : ViewModel() {
         val snapshot = state
         state = state.copy(loading = true, error = null)
         viewModelScope.launch {
-            try {
-                val tags = snapshot.searchedTerms + listOfNotNull(snapshot.sort.serverTag)
-                val batch = withContext(Dispatchers.IO) { api.search(tags, page) }
-                PostCache.putAll(batch)
-                batch.forEach { post -> post.tags.forEach { trie?.insert(it, 1) } }
-                val merged = if (page == 0) batch else state.raw + batch
-                state = state.copy(
-                    raw = merged,
-                    page = page,
-                    hasMore = batch.size >= SallyApi.PAGE_SIZE,
-                    loading = false,
-                )
-                recomputeVisible()
-            } catch (e: Exception) {
-                state = state.copy(loading = false, error = e.message ?: "Gagal memuat")
-            }
+            // API memakai satu string tag yang dipisah spasi, meta-tag sort ikut di dalamnya.
+            val tags = (snapshot.searchedTerms + listOfNotNull(snapshot.sort.serverTag)).joinToString(" ")
+            val result = api.search(tags, page)
+            result.fold(
+                onSuccess = { batch ->
+                    PostCache.putAll(batch)
+                    batch.forEach { post -> post.tags.forEach { trie?.insert(it, 1) } }
+                    val merged = if (page == 0) batch else state.raw + batch
+                    state = state.copy(
+                        raw = merged,
+                        page = page,
+                        hasMore = batch.size >= SallyApi.PAGE_SIZE,
+                        loading = false,
+                    )
+                    recomputeVisible()
+                },
+                onFailure = { e ->
+                    state = state.copy(loading = false, error = e.message ?: "Gagal memuat")
+                },
+            )
         }
     }
 
@@ -174,9 +177,7 @@ class FeedViewModel : ViewModel() {
         }
         suggestJob = viewModelScope.launch {
             delay(250)
-            val remote: List<String> = runCatching {
-                withContext(Dispatchers.IO) { api.autocomplete(token) }
-            }.getOrDefault(emptyList())
+            val remote: List<String> = api.autocomplete(token).getOrDefault(emptyList())
             val local: List<String> = trie?.suggest(token, 8) ?: emptyList()
             state = state.copy(suggestions = (remote + local).distinct().take(10))
         }

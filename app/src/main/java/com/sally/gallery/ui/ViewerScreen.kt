@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
@@ -74,11 +75,9 @@ fun ViewerScreen(
     val source = remember(postId) { TransitionHub.takeFor(postId) }
 
     val loaded by produceState<Result<Post>?>(initialValue = null, postId) {
-        value = runCatching {
-            PostCache.get(postId)
-                ?: withContext(Dispatchers.IO) { api.fetchPost(postId) }
-                ?: error("Post tidak ditemukan")
-        }
+        // Cache dulu, kalau tidak ada baru minta ke API. fetchPost sudah mengembalikan Result.
+        value = PostCache.get(postId)?.let { Result.success(it) }
+            ?: withContext(Dispatchers.IO) { api.fetchPost(postId) }
     }
     val post = loaded?.getOrNull()
 
