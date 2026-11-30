@@ -1,5 +1,7 @@
 package com.sally.editor
 
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +31,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 
@@ -103,6 +108,13 @@ fun HomeScreen(vm: AppViewModel, onOpen: (String) -> Unit) {
 
 @Composable
 fun ProjectRow(p: Project, onOpen: () -> Unit, onRename: () -> Unit) {
+    val ctx = LocalContext.current
+    // Thumbnail dibaca ulang saat proyek disimpan (updatedAt berubah)
+    val thumb = remember(p.id, p.updatedAt) {
+        val f = ProjectStore.thumbFile(ctx, p.id)
+        if (f.exists()) BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() else null
+    }
+
     Column(Modifier.fillMaxWidth().clickable(onClick = onOpen)) {
         Row(
             Modifier
@@ -117,7 +129,16 @@ fun ProjectRow(p: Project, onOpen: () -> Unit, onRename: () -> Unit) {
                     .background(Palette.Card),
                 contentAlignment = Alignment.Center
             ) {
-                Txt(p.aspect.label, size = 12, bold = true, color = Palette.Muted)
+                if (thumb != null) {
+                    Image(
+                        bitmap = thumb,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Txt(p.aspect.label, size = 12, bold = true, color = Palette.Muted)
+                }
             }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {

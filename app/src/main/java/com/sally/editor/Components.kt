@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.DrawStyle
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
@@ -56,7 +57,7 @@ import androidx.compose.ui.unit.sp
 
 enum class IconKind {
     BACK, PLAY, PAUSE, SKIP_START, TRIM, DUPLICATE, DELETE, EFFECT, ADD,
-    IMAGE, VIDEO, AUDIO, EYE, EYE_OFF, UP, DOWN, CLOSE, PENCIL
+    IMAGE, VIDEO, AUDIO, EYE, EYE_OFF, UP, DOWN, CLOSE, PENCIL, SPEAKER, MUTE, EXTRACT
 }
 
 fun iconFor(type: MediaType): IconKind = when (type) {
@@ -101,11 +102,11 @@ fun Ico(
 private fun DrawScope.drawIcon(kind: IconKind, tint: Color) {
     val s = size.minDimension / 24f
     val thin = Stroke(width = 2f * s, cap = StrokeCap.Round, join = StrokeJoin.Round)
-    val fill = Fill
+    val fill: DrawStyle = Fill
 
     fun pt(x: Float, y: Float) = Offset(x * s, y * s)
 
-    // Jalur dari pasangan koordinat x,y
+    // Jalur dari pasangan koordinat x, y
     fun line(vararg v: Float, closed: Boolean = false): Path = Path().apply {
         var i = 0
         while (i < v.size) {
@@ -115,7 +116,7 @@ private fun DrawScope.drawIcon(kind: IconKind, tint: Color) {
         if (closed) close()
     }
 
-    fun box(x: Float, y: Float, w: Float, h: Float, r: Float, style: androidx.compose.ui.graphics.drawscope.DrawStyle) {
+    fun box(x: Float, y: Float, w: Float, h: Float, r: Float, style: DrawStyle) {
         drawRoundRect(
             color = tint,
             topLeft = pt(x, y),
@@ -125,8 +126,12 @@ private fun DrawScope.drawIcon(kind: IconKind, tint: Color) {
         )
     }
 
-    fun dot(x: Float, y: Float, r: Float, style: androidx.compose.ui.graphics.drawscope.DrawStyle) {
+    fun dot(x: Float, y: Float, r: Float, style: DrawStyle) {
         drawCircle(color = tint, radius = r * s, center = pt(x, y), style = style)
+    }
+
+    fun speakerBody() {
+        drawPath(line(3f, 9f, 7f, 9f, 12f, 5f, 12f, 19f, 7f, 15f, 3f, 15f, closed = true), tint, style = thin)
     }
 
     when (kind) {
@@ -202,6 +207,21 @@ private fun DrawScope.drawIcon(kind: IconKind, tint: Color) {
             drawPath(line(4f, 20f, 5f, 15f, 15f, 5f, 19f, 9f, 9f, 19f, closed = true), tint, style = thin)
             drawPath(line(13f, 7f, 17f, 11f), tint, style = thin)
         }
+        IconKind.SPEAKER -> {
+            speakerBody()
+            drawPath(line(15.5f, 9f, 18f, 12f, 15.5f, 15f), tint, style = thin)
+        }
+        IconKind.MUTE -> {
+            speakerBody()
+            drawPath(line(16f, 9f, 21f, 15f), tint, style = thin)
+            drawPath(line(21f, 9f, 16f, 15f), tint, style = thin)
+        }
+        IconKind.EXTRACT -> {
+            drawPath(line(5f, 9f, 5f, 15f), tint, style = thin)
+            drawPath(line(9f, 6f, 9f, 18f), tint, style = thin)
+            drawPath(line(13f, 3f, 13f, 21f), tint, style = thin)
+            drawPath(line(17f, 8f, 17f, 16f), tint, style = thin)
+        }
     }
 }
 
@@ -212,7 +232,7 @@ fun TextAction(text: String, primary: Boolean = false, onClick: () -> Unit) {
     }
 }
 
-/** Tombol bawah editor: ikon + label, tanpa background. */
+/** Tombol bawah editor: ikon + label kecil, tanpa background. */
 @Composable
 fun ToolItem(
     icon: IconKind,
@@ -230,7 +250,7 @@ fun ToolItem(
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Ico(kind = icon, tint = Palette.Text, size = 22.dp)
-        Txt(label, size = 11, color = Palette.Muted)
+        Txt(label, size = 10, color = Palette.Muted, maxLines = 1)
     }
 }
 

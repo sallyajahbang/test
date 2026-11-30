@@ -3,14 +3,22 @@ package com.sally.editor
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
+import android.media.MediaMuxer
 import android.net.Uri
 import android.view.Surface
+import android.webkit.MimeTypeMap
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
@@ -20,6 +28,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.nio.ByteBuffer
 import java.util.UUID
 
 private const val IMAGE_DEFAULT_MS = 5000L
@@ -43,12 +53,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var previewImage by mutableStateOf<Bitmap?>(null)
         private set
+    var notice by mutableStateOf<String?>(null)
+        private set
+
+    val clipThumbs = mutableStateMapOf<String, ImageBitmap>()
+    private val thumbsPending = HashSet<String>()
 
     private val player: ExoPlayer = ExoPlayer.Builder(app).build()
     private val audioPlayer: ExoPlayer = ExoPlayer.Builder(app).build()
     private var loadedVisualId: String? = null
     private var loadedAudioId: String? = null
     private var imageClipId: String? = null
+    private var dirty = false
+    private var scrubAcc = 0f
 
     val current: Project?
         get() = projects.find { it.id == currentId }
@@ -60,6 +77,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         get() = current?.let { findClip(it, playhead, VISUAL_KINDS) }
 
     init {
+        projects.addAll(ProjectStore.loadAll(app).sortedByDescending { it.updatedAt })
         viewModelScope.launch {
             var last = System.currentTimeMillis()
             while (isActive) {
@@ -81,6 +99,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun say(msg: String) {
+        notice = msg
+        viewModelScope.launch {
+            delay(2500)
+            if (notice == msg) notice = null
+        }
+    }
+
     // ---------- Proyek ----------
 
     fun createProject(title: String, aspect: AspectRatio, fps: Int) {
@@ -88,15 +114,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             id = UUID.randomUUID().toString(),
             title = title.trim().ifBlank { "Proyek tanpa judul" },
             aspect = aspect,
-            fps = fps
+            fps = fps,
+            updatedAt = System.currentTimeMillis()
         )
         projects.add(0, project)
+        ProjectStore.save(getApplication(), project)
     }
 
     fun renameProject(id: String, title: String) {
         val idx = projects.indexOfFirst { it.id == id }
         if (idx >= 0 && title.isNotBlank()) {
-            projects[idx] = projects[idx].copy(title = title.trim())
+            val updated = projects[idx].copy(title = title.trim(), updatedAt = System.currentTimeMillis())
+            projects[idx] = updated
+            ProjectStore.save(getApplication(), updated)
         }
     }
 
@@ -106,10 +136,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         playhead = 0L
         selectedLayerId = null
         selectedClipId = null
+        dirty = false
         resetPreview()
     }
 
+    /** Simpan proyek yang sedang dibuka ke disk (dipanggil saat pause/keluar). */
+    fun saveCurrent() {
+        val p = current ?: return
+        if (!dirty) return
+        dirty = false
+        val stamped = p.copy(updatedAt = System.currentTimeMillis())
+        val idx = projects.indexOfFirst { it.id == p.id }
+        if (idx >= 0) projects[idx] = stamped
+        ProjectStore.save(getApplication(), stamped)
+    }
+
     fun closeProject() {
+        saveCurrent()
+        val p = current
         playing = false
         player.stop()
         player.clearMediaItems()
@@ -117,6 +161,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         audioPlayer.clearMediaItems()
         resetPreview()
         currentId = null
+        if (p != null) makeProjectThumb(p)
     }
 
     private fun resetPreview() {
@@ -128,10 +173,32 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         audioPlayer.clearMediaItems()
     }
 
+    private fun makeProjectThumb(p: Project) {
+        val visual = p.layers.flatMap { it.clips }
+            .filter { it.kind != MediaType.AUDIO }
+            .minByOrNull { it.startMs } ?: return
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                val bmp = makeThumb(visual, 360) ?: return@withContext false
+                ProjectStore.thumbFile(getApplication(), p.id).outputStream().use {
+                    bmp.compress(Bitmap.CompressFormat.PNG, 90, it)
+                }
+                true
+            }
+            if (ok) {
+                val idx = projects.indexOfFirst { it.id == p.id }
+                if (idx >= 0) projects[idx] = projects[idx].copy(updatedAt = System.currentTimeMillis())
+            }
+        }
+    }
+
     private fun edit(transform: (Project) -> Project) {
         val p = current ?: return
         val idx = projects.indexOfFirst { it.id == p.id }
-        if (idx >= 0) projects[idx] = transform(p)
+        if (idx >= 0) {
+            projects[idx] = transform(p)
+            dirty = true
+        }
     }
 
     private fun mapClip(clipId: String, f: (Clip) -> Clip) = edit { p ->
@@ -150,16 +217,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         p.copy(layers = p.layers.map { if (it.id == id) it.copy(visible = !it.visible) else it })
     }
 
-    fun moveLayer(id: String, delta: Int) = edit { p ->
+    /** Pindahkan layer naik (-1) atau turun (+1). Mengembalikan false jika sudah di batas. */
+    fun moveLayer(id: String, delta: Int): Boolean {
+        val p = current ?: return false
         val list = p.layers.toMutableList()
         val i = list.indexOfFirst { it.id == id }
         val j = i + delta
-        if (i >= 0 && j in list.indices) {
-            val tmp = list[i]
-            list[i] = list[j]
-            list[j] = tmp
-        }
-        p.copy(layers = list)
+        if (i < 0 || j !in list.indices) return false
+        val tmp = list[i]
+        list[i] = list[j]
+        list[j] = tmp
+        edit { it.copy(layers = list) }
+        return true
     }
 
     fun deleteLayer(id: String) {
@@ -171,6 +240,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- Media & klip ----------
 
     private data class MediaInfo(val durationMs: Long, val width: Int, val height: Int)
+
+    /** Salin file ke penyimpanan app agar tetap bisa dibuka setelah aplikasi ditutup. */
+    private fun copyToStorage(uri: Uri, kind: MediaType): Uri? {
+        val app = getApplication<Application>()
+        val mime = app.contentResolver.getType(uri)
+        val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: when (kind) {
+            MediaType.IMAGE -> "jpg"
+            MediaType.VIDEO -> "mp4"
+            MediaType.AUDIO -> "m4a"
+        }
+        val out = File(ProjectStore.mediaDir(app), "${UUID.randomUUID()}.$ext")
+        val input = app.contentResolver.openInputStream(uri) ?: return null
+        input.use { src -> out.outputStream().use { dst -> src.copyTo(dst) } }
+        return Uri.fromFile(out)
+    }
 
     private fun readInfo(uri: Uri, kind: MediaType): MediaInfo? {
         val app = getApplication<Application>()
@@ -194,14 +278,58 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun decodeImage(uri: Uri): Bitmap? {
+    private fun decodeImage(uri: Uri, maxSide: Int = 1920): Bitmap? {
         val resolver = getApplication<Application>().contentResolver
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
         var sample = 1
-        while (bounds.outWidth / sample > 1920 || bounds.outHeight / sample > 1920) sample *= 2
+        while (bounds.outWidth / sample > maxSide || bounds.outHeight / sample > maxSide) sample *= 2
         val opts = BitmapFactory.Options().apply { inSampleSize = sample }
         return resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+    }
+
+    private fun scaleDown(src: Bitmap, maxPx: Int): Bitmap {
+        val s = maxOf(src.width, src.height).toFloat()
+        if (s <= maxPx) return src
+        val f = maxPx / s
+        return Bitmap.createScaledBitmap(
+            src,
+            (src.width * f).toInt().coerceAtLeast(1),
+            (src.height * f).toInt().coerceAtLeast(1),
+            true
+        )
+    }
+
+    private fun makeThumb(clip: Clip, maxPx: Int): Bitmap? {
+        val app = getApplication<Application>()
+        val uri = Uri.parse(clip.uri)
+        return when (clip.kind) {
+            MediaType.IMAGE -> decodeImage(uri, maxPx)
+            MediaType.VIDEO -> {
+                val r = MediaMetadataRetriever()
+                try {
+                    r.setDataSource(app, uri)
+                    val frame = r.getFrameAtTime(clip.inMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        ?: return null
+                    scaleDown(frame, maxPx)
+                } catch (e: Exception) {
+                    null
+                } finally {
+                    r.release()
+                }
+            }
+            MediaType.AUDIO -> null
+        }
+    }
+
+    /** Muat thumbnail klip untuk header layer (cache di memori). */
+    fun ensureThumb(clip: Clip) {
+        if (clip.kind == MediaType.AUDIO || clipThumbs.containsKey(clip.id) || !thumbsPending.add(clip.id)) return
+        viewModelScope.launch {
+            val bmp = withContext(Dispatchers.IO) { makeThumb(clip, 120) }
+            if (bmp != null) clipThumbs[clip.id] = bmp.asImageBitmap()
+            thumbsPending.remove(clip.id)
+        }
     }
 
     /** Cari posisi awal yang tidak bertabrakan dengan klip lain di layer. */
@@ -215,13 +343,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun addMedia(uri: Uri, kind: MediaType) {
         viewModelScope.launch {
-            val info = withContext(Dispatchers.IO) { readInfo(uri, kind) } ?: return@launch
+            val local = withContext(Dispatchers.IO) { copyToStorage(uri, kind) }
+            if (local == null) {
+                say("Gagal membaca file")
+                return@launch
+            }
+            val info = withContext(Dispatchers.IO) { readInfo(local, kind) }
+            if (info == null) {
+                say("Format file tidak didukung")
+                return@launch
+            }
             val p = current ?: return@launch
             val clipId = UUID.randomUUID().toString()
             val base = Clip(
                 id = clipId,
-                uri = uri.toString(),
-                name = uri.lastPathSegment ?: kind.label,
+                uri = local.toString(),
+                name = uri.lastPathSegment?.substringAfterLast('/') ?: kind.label,
                 startMs = playhead,
                 inMs = 0L,
                 durationMs = info.durationMs,
@@ -329,6 +466,99 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         selectedClipId = null
     }
 
+    fun toggleMuteSelected() {
+        val id = selectedClipId ?: return
+        mapClip(id) { it.copy(muted = !it.muted) }
+    }
+
+    /** Ambil track audio dari klip video jadi layer audio baru (file m4a di penyimpanan app). */
+    fun extractAudioFromSelected() {
+        val clip = selectedClip ?: return
+        if (clip.kind != MediaType.VIDEO) {
+            say("Pilih klip video dulu")
+            return
+        }
+        viewModelScope.launch {
+            val out = File(ProjectStore.mediaDir(getApplication()), "${UUID.randomUUID()}.m4a")
+            val ok = withContext(Dispatchers.IO) { extractAudioTrack(Uri.parse(clip.uri), out) }
+            if (!ok) {
+                out.delete()
+                say("Video ini tidak punya audio yang bisa diekstrak")
+                return@launch
+            }
+            val audioClip = Clip(
+                id = UUID.randomUUID().toString(),
+                uri = Uri.fromFile(out).toString(),
+                name = "${clip.name} (audio)",
+                startMs = clip.startMs,
+                inMs = clip.inMs,
+                durationMs = clip.durationMs,
+                width = 0,
+                height = 0,
+                kind = MediaType.AUDIO
+            )
+            val count = (current?.layers?.count { it.type == MediaType.AUDIO } ?: 0) + 1
+            val layer = Layer(
+                id = UUID.randomUUID().toString(),
+                name = "Audio $count",
+                type = MediaType.AUDIO,
+                clips = listOf(audioClip)
+            )
+            edit { it.copy(layers = listOf(layer) + it.layers) }
+            selectedLayerId = layer.id
+            selectedClipId = audioClip.id
+            say("Audio berhasil diekstrak")
+        }
+    }
+
+    private fun extractAudioTrack(uri: Uri, out: File): Boolean {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(getApplication<Application>(), uri, null)
+            var track = -1
+            for (i in 0 until extractor.trackCount) {
+                val mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("audio/")) {
+                    track = i
+                    break
+                }
+            }
+            if (track < 0) return false
+            extractor.selectTrack(track)
+            val format = extractor.getTrackFormat(track)
+            val muxer = MediaMuxer(out.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            try {
+                val dst = muxer.addTrack(format)
+                muxer.start()
+                val buffer = ByteBuffer.allocate(1 shl 20)
+                val info = MediaCodec.BufferInfo()
+                while (true) {
+                    buffer.clear()
+                    val size = extractor.readSampleData(buffer, 0)
+                    if (size < 0) break
+                    info.offset = 0
+                    info.size = size
+                    info.presentationTimeUs = extractor.sampleTime
+                    info.flags = if ((extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                        MediaCodec.BUFFER_FLAG_KEY_FRAME
+                    } else {
+                        0
+                    }
+                    muxer.writeSampleData(dst, buffer, info)
+                    extractor.advance()
+                }
+                muxer.stop()
+                true
+            } finally {
+                muxer.release()
+            }
+        } catch (e: Exception) {
+            false
+        } finally {
+            extractor.release()
+        }
+    }
+
     // ---------- Efek ----------
 
     fun addEffect(kind: EffectKind) = setEffect(kind, kind.initial)
@@ -360,13 +590,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         playing = true
     }
 
-    fun seekTo(ms: Long) {
+    fun seekTo(ms: Long, snap: Boolean = true) {
         val p = current ?: return
-        val frame = 1000L / p.fps
-        playhead = (ms.coerceIn(0L, p.durationMs) / frame) * frame
+        val target = ms.coerceIn(0L, p.durationMs)
+        playhead = if (snap) {
+            val frame = 1000L / p.fps
+            (target / frame) * frame
+        } else {
+            target
+        }
         syncPreview()
         findClip(p, playhead, VISUAL_KINDS)?.let { if (it.kind == MediaType.VIDEO) player.seekTo(sourcePos(it)) }
         findClip(p, playhead, AUDIO_KINDS)?.let { audioPlayer.seekTo(sourcePos(it)) }
+    }
+
+    /** Geser playhead dengan drag di timeline (delta dalam milidetik, boleh pecahan). */
+    fun scrubBy(deltaMs: Float) {
+        scrubAcc += deltaMs
+        val whole = scrubAcc.toLong()
+        if (whole == 0L) return
+        scrubAcc -= whole
+        seekTo(playhead + whole, snap = false)
     }
 
     private fun sourcePos(c: Clip): Long =
@@ -425,11 +669,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
 
+        player.volume = if (visual?.muted == true) 0f else 1f
         player.playWhenReady = playing && visual != null && visual.kind == MediaType.VIDEO
         audioPlayer.playWhenReady = playing && audio != null
     }
 
     override fun onCleared() {
+        saveCurrent()
         player.release()
         audioPlayer.release()
     }

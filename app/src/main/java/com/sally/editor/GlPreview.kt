@@ -127,6 +127,7 @@ class VideoRenderer(
             sy = 1f
         }
         GLES20.glUniform2f(prog.uScale, sx, sy)
+        GLES20.glUniform2f(prog.uTexel, 1f / videoW, 1f / videoH)
 
         val p = params
         for (i in prog.uEffects.indices) {
@@ -165,6 +166,7 @@ private class GlProgram(val id: Int) {
     val aTex = GLES20.glGetAttribLocation(id, "aTexCoord")
     val uMatrix = GLES20.glGetUniformLocation(id, "uSTMatrix")
     val uScale = GLES20.glGetUniformLocation(id, "uScale")
+    val uTexel = GLES20.glGetUniformLocation(id, "uTexel")
     val uTex = GLES20.glGetUniformLocation(id, "uTexture")
     val uEffects = IntArray(UNIFORM_NAMES.size) { GLES20.glGetUniformLocation(id, UNIFORM_NAMES[it]) }
 }
@@ -214,9 +216,10 @@ private val IMAGE_MATRIX = floatArrayOf(
     0f, 1f, 0f, 1f
 )
 
+// Urutan harus sama dengan urutan EffectKind
 private val UNIFORM_NAMES = listOf(
     "uBrightness", "uContrast", "uSaturation", "uWarmth",
-    "uVignette", "uGrayscale", "uInvert"
+    "uVignette", "uGrayscale", "uInvert", "uBlur"
 )
 
 private const val VERTEX_SHADER = """
@@ -231,6 +234,7 @@ void main() {
 }
 """
 
+// Library efek custom: blur 5x5 gaussian, warna, vignette, grayscale, invers.
 private const val FRAGMENT_BODY = """
 varying vec2 vTex;
 uniform float uBrightness;
@@ -240,8 +244,30 @@ uniform float uWarmth;
 uniform float uVignette;
 uniform float uGrayscale;
 uniform float uInvert;
+uniform float uBlur;
+uniform vec2 uTexel;
+
+vec3 sampleScene(vec2 uv) {
+    if (uBlur <= 0.0) {
+        return texture2D(uTexture, uv).rgb;
+    }
+    vec3 acc = vec3(0.0);
+    float wsum = 0.0;
+    float spread = uBlur * 0.5;
+    for (int i = -2; i <= 2; i++) {
+        for (int j = -2; j <= 2; j++) {
+            float fi = float(i);
+            float fj = float(j);
+            float w = exp(-(fi * fi + fj * fj) / 4.0);
+            acc += texture2D(uTexture, uv + vec2(fi, fj) * uTexel * spread).rgb * w;
+            wsum += w;
+        }
+    }
+    return acc / wsum;
+}
+
 void main() {
-    vec3 rgb = texture2D(uTexture, vTex).rgb;
+    vec3 rgb = sampleScene(vTex);
     rgb = (rgb - 0.5) * uContrast + 0.5 + uBrightness;
     float luma = dot(rgb, vec3(0.299, 0.587, 0.114));
     rgb = mix(vec3(luma), rgb, uSaturation);

@@ -32,7 +32,8 @@ enum class EffectKind(
     WARMTH("Kehangatan", -1f, 1f, 0f, 0.4f),
     VIGNETTE("Vignette", 0f, 1f, 0f, 0.5f),
     GRAYSCALE("Hitam putih", 0f, 1f, 0f, 1f),
-    INVERT("Invers", 0f, 1f, 0f, 1f)
+    INVERT("Invers", 0f, 1f, 0f, 1f),
+    BLUR("Blur", 0f, 12f, 0f, 4f)
 }
 
 data class Clip(
@@ -45,6 +46,7 @@ data class Clip(
     val width: Int,
     val height: Int,
     val kind: MediaType = MediaType.VIDEO,
+    val muted: Boolean = false,
     val effects: Map<EffectKind, Float> = emptyMap()
 ) {
     val endMs: Long get() = startMs + durationMs
@@ -63,7 +65,9 @@ data class Project(
     val title: String,
     val aspect: AspectRatio,
     val fps: Int,
-    val layers: List<Layer> = emptyList()
+    val layers: List<Layer> = emptyList(),
+    val updatedAt: Long = 0L
 ) {
+    /** Durasi mengikuti klip terjauh di timeline, bukan nilai yang di-set manual. */
     val durationMs: Long get() = layers.flatMap { it.clips }.maxOfOrNull { it.endMs } ?: 0L
 }

@@ -29,4 +29,9 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onPause() {
+        super.onPause()
+        vm.saveCurrent()
+    }
 }
