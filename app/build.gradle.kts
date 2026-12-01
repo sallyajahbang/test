@@ -65,4 +65,6 @@ dependencies {
 
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-ui:1.5.1")
+    // ExoPlayer lewat OkHttp, supaya video memakai DNS-over-HTTPS yang sama dengan API dan download.
+    implementation("androidx.media3:media3-datasource-okhttp:1.5.1")
 }

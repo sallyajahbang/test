@@ -5,6 +5,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.dnsoverhttps.DnsOverHttps
 import java.net.InetAddress
+import java.util.concurrent.TimeUnit
 
 /**
  * Client jaringan bersama untuk API dan Coil.
@@ -34,5 +35,11 @@ object Network {
 
     val client: OkHttpClient = OkHttpClient.Builder()
         .dns(dns)
+        .build()
+
+    // Untuk streaming video: read timeout dibuat lebih panjang, karena buffering bisa menunggu lebih lama
+    // daripada request API biasa. DNS dan connection pool tetap sama dengan client utama.
+    val media: OkHttpClient = client.newBuilder()
+        .readTimeout(30, TimeUnit.SECONDS)
         .build()
 }

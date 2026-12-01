@@ -42,7 +42,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.sally.gallery.kit.Glyph
@@ -50,6 +52,7 @@ import com.sally.gallery.kit.Kit
 import com.sally.gallery.kit.KitIconButton
 import com.sally.gallery.kit.KitSpinner
 import com.sally.gallery.kit.KitText
+import com.sally.gallery.net.Network
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
@@ -61,12 +64,18 @@ import kotlinx.coroutines.isActive
 fun GalleryVideoPlayer(url: String, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val player = remember(url) {
-        ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(url))
-            repeatMode = Player.REPEAT_MODE_OFF
-            prepare()
-            playWhenReady = true
-        }
+        // Default ExoPlayer memakai HttpURLConnection dan DNS sistem. Itu bisa lambat atau terblokir,
+        // sementara download (lewat OkHttp + DoH) tetap jalan. Jadi pemutar juga lewat OkHttp.
+        val mediaFactory = DefaultMediaSourceFactory(OkHttpDataSource.Factory(Network.media))
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(mediaFactory)
+            .build()
+            .apply {
+                setMediaItem(MediaItem.fromUri(url))
+                repeatMode = Player.REPEAT_MODE_OFF
+                prepare()
+                playWhenReady = true
+            }
     }
     DisposableEffect(player) {
         onDispose { player.release() }
