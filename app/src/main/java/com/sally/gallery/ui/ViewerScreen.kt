@@ -4,7 +4,10 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -17,8 +20,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -30,6 +35,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -42,6 +48,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import coil.compose.AsyncImage
+import com.sally.gallery.data.BlockedTags
 import com.sally.gallery.data.DownloadState
 import com.sally.gallery.data.Downloader
 import com.sally.gallery.data.MediaType
@@ -62,17 +69,22 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.sally.gallery.net.Network
 
+/** Jumlah tag yang dipakai untuk mencari video terkait. Lebih sedikit lebih luas hasilnya. */
+private const val RELATED_TAG_COUNT = 2
+private const val RELATED_MAX = 20
+
 /**
  * Layar Lihat.
  * - Media membesar dari posisi thumbnail yang diklik (TransitionHub).
  * - Panel media mengikuti aspect ratio file dan menempel di atas (sticky).
- * - Info, tombol download, dan tag di bawah panel ikut ter-scroll.
+ * - Info, tombol download, tag, dan video terkait di bawah panel ikut ter-scroll.
  */
 @Composable
 fun ViewerScreen(
     postId: Long,
     onBack: () -> Unit,
     onTagClick: (String) -> Unit,
+    onPostClick: (Long) -> Unit,
 ) {
     val api = remember { SallyApi(Network.client) }
     // Posisi thumbnail sumber, dibaca sekali saat layar dibuka.
@@ -85,6 +97,19 @@ fun ViewerScreen(
             ?: withContext(Dispatchers.IO) { api.fetchPost(postId) }
     }
     val post = loaded?.getOrNull()
+
+    var related by remember(postId) { mutableStateOf<List<Post>>(emptyList()) }
+    LaunchedEffect(post?.id) {
+        val current = post ?: return@LaunchedEffect
+        if (current.tags.isEmpty()) return@LaunchedEffect
+        // Tag pertama dianggap paling mewakili. Hasil dibatasi video, tanpa post ini sendiri.
+        val query = current.tags.take(RELATED_TAG_COUNT).joinToString(" ")
+        val found = withContext(Dispatchers.IO) { api.search(query, 0).getOrDefault(emptyList()) }
+        PostCache.putAll(found)
+        related = found
+            .filter { it.type == MediaType.VIDEO && it.id != current.id && !BlockedTags.isBlocked(it) }
+            .take(RELATED_MAX)
+    }
 
     val progress = remember { Animatable(if (source != null) 0f else 1f) }
     var animDone by remember { mutableStateOf(source == null) }
@@ -248,8 +273,57 @@ fun ViewerScreen(
                             }
                         }
                     }
+
+                    if (related.isNotEmpty()) {
+                        Spacer(Modifier.height(14.dp))
+                        KitText("Related videos", Kit.type.label, Kit.colors.accent)
+                        Spacer(Modifier.height(6.dp))
+                        LazyRow(
+                            Modifier.fillMaxWidth().height(100.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(related, key = { it.id }) { item ->
+                                RelatedTile(item) { onPostClick(item.id) }
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
+}
+
+/** Kartu video terkait. Ketuk untuk membuka video tersebut di Lihat. */
+@Composable
+private fun RelatedTile(post: Post, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .width(160.dp)
+            .fillMaxSize()
+            .clip(RoundedCornerShape(10.dp))
+            .background(Kit.colors.surface)
+            .clickable(onClick = onClick),
+    ) {
+        if (post.thumbUrl != null) {
+            AsyncImage(
+                model = post.thumbUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            KitPlaceholder(Modifier.fillMaxSize())
+        }
+        KitText(
+            "VIDEO",
+            Kit.type.caption,
+            Kit.colors.text,
+            Modifier
+                .align(Alignment.BottomStart)
+                .padding(6.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color(0xB3000000))
+                .padding(horizontal = 6.dp, vertical = 3.dp),
+        )
     }
 }

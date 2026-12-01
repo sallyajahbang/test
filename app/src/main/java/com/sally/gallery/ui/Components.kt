@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -48,11 +49,13 @@ import com.sally.gallery.data.SortMode
 import com.sally.gallery.data.TimeRange
 import com.sally.gallery.kit.Glyph
 import com.sally.gallery.kit.Kit
+import com.sally.gallery.kit.KitChip
 import com.sally.gallery.kit.KitDialog
 import com.sally.gallery.kit.KitGhostButton
 import com.sally.gallery.kit.KitGlyph
 import com.sally.gallery.kit.KitPlaceholder
 import com.sally.gallery.kit.KitRadioRow
+import com.sally.gallery.kit.KitSearchField
 import com.sally.gallery.kit.KitText
 
 data class FilterState(
@@ -159,10 +162,14 @@ private fun PostTile(post: Post, onClick: (Post, Rect) -> Unit) {
 @Composable
 fun FilterDialog(
     current: FilterState,
+    blocked: Set<String>,
+    onAddBlocked: (String) -> Unit,
+    onRemoveBlocked: (String) -> Unit,
     onApply: (FilterState) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var draft by remember { mutableStateOf(current) }
+    var blockInput by remember { mutableStateOf("") }
 
     KitDialog(
         title = "Filter",
@@ -184,6 +191,34 @@ fun FilterDialog(
             GroupTitle("Type")
             MediaFilter.entries.forEach { media ->
                 KitRadioRow(media.label, draft.media == media) { draft = draft.copy(media = media) }
+            }
+            Spacer(Modifier.height(10.dp))
+            GroupTitle("Hidden tags")
+            KitSearchField(
+                value = blockInput,
+                onValueChange = { blockInput = it },
+                onSubmit = {
+                    onAddBlocked(blockInput)
+                    blockInput = ""
+                },
+                onClear = { blockInput = "" },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = "Tag to hide, e.g. some_tag",
+            )
+            Spacer(Modifier.height(8.dp))
+            if (blocked.isEmpty()) {
+                KitText("No hidden tags", Kit.type.caption, Kit.colors.textMuted)
+            } else {
+                KitText("Tap a tag to show it again", Kit.type.caption, Kit.colors.textMuted)
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    blocked.sorted().forEach { tag ->
+                        KitChip(tag) { onRemoveBlocked(tag) }
+                    }
+                }
             }
         }
     }

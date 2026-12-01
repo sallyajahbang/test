@@ -133,6 +133,7 @@ fun KitSearchField(
     onSubmit: () -> Unit,
     onClear: () -> Unit,
     modifier: Modifier = Modifier,
+    placeholder: String = "Search tags, e.g. landscape",
 ) {
     Row(
         modifier
@@ -145,7 +146,7 @@ fun KitSearchField(
         Spacer(Modifier.width(8.dp))
         Box(Modifier.weight(1f)) {
             if (value.isEmpty()) {
-                KitText("Search tags, e.g. landscape", Kit.type.body, Kit.colors.textMuted)
+                KitText(placeholder, Kit.type.body, Kit.colors.textMuted)
             }
             BasicTextField(
                 value = value,

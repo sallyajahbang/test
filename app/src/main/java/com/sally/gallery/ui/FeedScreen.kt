@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.sally.gallery.data.BlockedTags
 import com.sally.gallery.data.MediaFilter
 import com.sally.gallery.data.Post
 import com.sally.gallery.data.PostCache
@@ -140,6 +141,15 @@ class FeedViewModel : ViewModel() {
         if (state.raw.isEmpty()) submit() else loadMore()
     }
 
+    fun addBlocked(tag: String) {
+        if (BlockedTags.add(tag)) recomputeVisible()
+    }
+
+    fun removeBlocked(tag: String) {
+        BlockedTags.remove(tag)
+        recomputeVisible()
+    }
+
     private fun load(page: Int) {
         val snapshot = state
         state = state.copy(loading = true, error = null)
@@ -169,7 +179,10 @@ class FeedViewModel : ViewModel() {
 
     private fun recomputeVisible() {
         val now = System.currentTimeMillis() / 1000
-        val visible = state.raw.applyLocal(state.sort, state.time, state.media, now)
+        // Tag yang disembunyikan disaring di sini, jadi perubahan daftar langsung terlihat.
+        val visible = state.raw
+            .filterNot { BlockedTags.isBlocked(it) }
+            .applyLocal(state.sort, state.time, state.media, now)
         state = state.copy(visible = visible)
     }
 
@@ -298,6 +311,9 @@ fun FeedScreen(
     if (showFilter) {
         FilterDialog(
             current = FilterState(s.sort, s.time, s.media),
+            blocked = BlockedTags.tags,
+            onAddBlocked = vm::addBlocked,
+            onRemoveBlocked = vm::removeBlocked,
             onApply = { f ->
                 showFilter = false
                 vm.applyFilters(f.sort, f.time, f.media)

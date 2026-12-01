@@ -53,6 +53,7 @@ fun AppNav() {
                 ViewerScreen(
                     postId = id,
                     onBack = { nav.popBackStack() },
+                    onPostClick = { next -> nav.navigate("viewer/$next") },
                     onTagClick = { tag ->
                         nav.navigate("home?q=${Uri.encode(tag)}") {
                             popUpTo(HOME_ROUTE) { inclusive = true }
