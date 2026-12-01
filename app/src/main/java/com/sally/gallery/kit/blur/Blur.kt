@@ -351,7 +351,7 @@ private fun DrawScope.drawNoise(tile: ImageBitmap, w: Float, h: Float, alpha: Fl
                 image = tile,
                 srcOffset = IntOffset.Zero,
                 srcSize = IntSize(cw, ch),
-                dstOffset = IntOffset(x.roundToInt(), y.roundToInt()),
+                dstOffset = IntOffset(x, y),
                 dstSize = IntSize(cw, ch),
                 alpha = alpha,
             )
