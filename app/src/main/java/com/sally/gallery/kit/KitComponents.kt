@@ -46,7 +46,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.sally.gallery.kit.blur.blurBackdrop
 
 /** Teks dengan gaya dan warna dari Kit. Tidak memakai Text dari Material. */
 @Composable
@@ -68,11 +67,10 @@ fun KitText(
 
 @Composable
 fun KitButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    // Ripple klik di-clip ke bentuk rounded yang sama dengan blur.
     Box(
         modifier
-            .blurBackdrop(Kit.radius, tint = Kit.colors.accent.copy(alpha = 0.55f))
             .clip(RoundedCornerShape(Kit.radius))
+            .background(Kit.colors.accent)
             .clickable(onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 11.dp),
         contentAlignment = Alignment.Center,
@@ -85,8 +83,8 @@ fun KitButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) 
 fun KitGhostButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Box(
         modifier
-            .blurBackdrop(Kit.radius, tint = Kit.colors.surfaceHigh.copy(alpha = 0.5f))
             .clip(RoundedCornerShape(Kit.radius))
+            .background(Kit.colors.surfaceHigh)
             .clickable(onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 11.dp),
         contentAlignment = Alignment.Center,
@@ -97,11 +95,10 @@ fun KitGhostButton(text: String, onClick: () -> Unit, modifier: Modifier = Modif
 
 @Composable
 fun KitChip(text: String, onClick: () -> Unit) {
-    // Chip tidak diblur. Blur ada di container popup saran, bukan di setiap chip.
     Box(
         Modifier
             .clip(CircleShape)
-            .background(Kit.colors.surfaceHigh.copy(alpha = 0.6f))
+            .background(Kit.colors.surfaceHigh)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 6.dp),
     ) {
@@ -120,8 +117,8 @@ fun KitIconButton(
     Box(
         modifier
             .size(40.dp)
-            .blurBackdrop(20.dp, tint = Kit.colors.surfaceHigh.copy(alpha = 0.5f), circle = true)
             .clip(CircleShape)
+            .background(Kit.colors.surfaceHigh)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -139,7 +136,8 @@ fun KitSearchField(
 ) {
     Row(
         modifier
-            .blurBackdrop(Kit.radius, tint = Kit.colors.surfaceHigh.copy(alpha = 0.45f))
+            .clip(RoundedCornerShape(Kit.radius))
+            .background(Kit.colors.surfaceHigh)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -147,7 +145,7 @@ fun KitSearchField(
         Spacer(Modifier.width(8.dp))
         Box(Modifier.weight(1f)) {
             if (value.isEmpty()) {
-                KitText("Cari tag, contoh: landscape", Kit.type.body, Kit.colors.textMuted)
+                KitText("Search tags, e.g. landscape", Kit.type.body, Kit.colors.textMuted)
             }
             BasicTextField(
                 value = value,
@@ -167,7 +165,7 @@ fun KitSearchField(
     }
 }
 
-/** Dialog buatan sendiri: panel gelap dengan judul dan dua tombol. */
+/** Dialog buatan sendiri: panel dengan judul dan dua tombol. Latar belakang hanya di-dim. */
 @Composable
 fun KitDialog(
     title: String,
@@ -180,18 +178,20 @@ fun KitDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        // Latar belakang hanya di-dim, tidak diblur. Ketuk di luar panel untuk menutup.
+        // Ketuk di luar panel untuk menutup.
         Box(
             Modifier
                 .fillMaxSize()
-                .background(Color(0x66000000))
+                .background(Color(0x99000000))
                 .clickable(onClick = onDismiss),
             contentAlignment = Alignment.Center,
         ) {
             Column(
                 Modifier
                     .fillMaxWidth(0.9f)
-                    .blurBackdrop(20.dp, tint = Kit.colors.surface.copy(alpha = 0.6f))
+                    .clip(RoundedCornerShape(Kit.radius))
+                    .background(Kit.colors.surface)
+                    // Klik di dalam panel tidak menutup dialog.
                     .clickable(onClick = {})
                     .padding(20.dp),
             ) {
@@ -204,7 +204,7 @@ fun KitDialog(
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    KitGhostButton("Batal", onDismiss)
+                    KitGhostButton("Cancel", onDismiss)
                     Spacer(Modifier.width(8.dp))
                     KitButton(confirmText, onConfirm)
                 }
@@ -237,7 +237,7 @@ fun KitRadioRow(label: String, selected: Boolean, onClick: () -> Unit) {
     }
 }
 
-/** Indikator loading: lingkaran blur dengan busur yang berputar. */
+/** Indikator loading: busur yang berputar. */
 @Composable
 fun KitSpinner(modifier: Modifier = Modifier.size(28.dp)) {
     val transition = rememberInfiniteTransition(label = "spinner")
@@ -248,22 +248,18 @@ fun KitSpinner(modifier: Modifier = Modifier.size(28.dp)) {
         label = "spinner-angle",
     )
     val color = Kit.colors.accent
-    Box(
-        modifier.blurBackdrop(lens = 0.dp, tint = Kit.colors.surface.copy(alpha = 0.45f), circle = true),
-    ) {
-        Canvas(Modifier.fillMaxSize().padding(6.dp)) {
-            val inset = size.minDimension * 0.08f
-            rotate(angle) {
-                drawArc(
-                    color = color,
-                    startAngle = 0f,
-                    sweepAngle = 270f,
-                    useCenter = false,
-                    topLeft = Offset(inset, inset),
-                    size = Size(size.width - 2 * inset, size.height - 2 * inset),
-                    style = Stroke(width = size.minDimension * 0.12f, cap = StrokeCap.Round),
-                )
-            }
+    Canvas(modifier.padding(4.dp)) {
+        val inset = size.minDimension * 0.08f
+        rotate(angle) {
+            drawArc(
+                color = color,
+                startAngle = 0f,
+                sweepAngle = 270f,
+                useCenter = false,
+                topLeft = Offset(inset, inset),
+                size = Size(size.width - 2 * inset, size.height - 2 * inset),
+                style = Stroke(width = size.minDimension * 0.12f, cap = StrokeCap.Round),
+            )
         }
     }
 }

@@ -38,15 +38,19 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import coil.compose.AsyncImage
+import com.sally.gallery.data.DownloadState
+import com.sally.gallery.data.Downloader
 import com.sally.gallery.data.MediaType
 import com.sally.gallery.data.Post
 import com.sally.gallery.data.PostCache
 import com.sally.gallery.data.SallyApi
 import com.sally.gallery.kit.Glyph
 import com.sally.gallery.kit.Kit
+import com.sally.gallery.kit.KitButton
 import com.sally.gallery.kit.KitChip
 import com.sally.gallery.kit.KitGhostButton
 import com.sally.gallery.kit.KitIconButton
@@ -56,16 +60,13 @@ import com.sally.gallery.kit.KitText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import com.sally.gallery.kit.blur.LocalBlurSource
 import com.sally.gallery.net.Network
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.snapshotFlow
 
 /**
  * Layar Lihat.
  * - Media membesar dari posisi thumbnail yang diklik (TransitionHub).
  * - Panel media mengikuti aspect ratio file dan menempel di atas (sticky).
- * - Info dan tag di bawah panel ikut ter-scroll.
+ * - Info, tombol download, dan tag di bawah panel ikut ter-scroll.
  */
 @Composable
 fun ViewerScreen(
@@ -76,6 +77,7 @@ fun ViewerScreen(
     val api = remember { SallyApi(Network.client) }
     // Posisi thumbnail sumber, dibaca sekali saat layar dibuka.
     val source = remember(postId) { TransitionHub.takeFor(postId) }
+    val context = LocalContext.current
 
     val loaded by produceState<Result<Post>?>(initialValue = null, postId) {
         // Cache dulu, kalau tidak ada baru minta ke API. fetchPost sudah mengembalikan Result.
@@ -89,13 +91,17 @@ fun ViewerScreen(
     var panelWindowRect by remember { mutableStateOf<Rect?>(null) }
     val scope = rememberCoroutineScope()
 
-    // Blur ikut naik bersama animasi membesar, dan kembali penuh saat layar ditutup.
-    val blur = LocalBlurSource.current
-    LaunchedEffect(blur) {
-        snapshotFlow { progress.value }.collect { blur.strength = it }
-    }
-    DisposableEffect(blur) {
-        onDispose { blur.strength = 1f }
+    var download by remember(postId) { mutableStateOf<DownloadState>(DownloadState.Idle) }
+
+    fun startDownload(target: Post) {
+        if (download == DownloadState.Working) return
+        download = DownloadState.Working
+        scope.launch {
+            download = withContext(Dispatchers.IO) { Downloader.save(context, target) }.fold(
+                onSuccess = { DownloadState.Saved(it) },
+                onFailure = { DownloadState.Failed(it.message ?: "Download failed") },
+            )
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -196,24 +202,42 @@ fun ViewerScreen(
             ) {
                 val failure = loaded?.exceptionOrNull()
                 if (failure != null) {
-                    KitText(failure.message ?: "Gagal memuat", Kit.type.body, Kit.colors.danger)
+                    KitText(failure.message ?: "Failed to load", Kit.type.body, Kit.colors.danger)
                     Spacer(Modifier.height(10.dp))
-                    KitGhostButton("Kembali", { closeWithAnimation() })
+                    KitGhostButton("Back", { closeWithAnimation() })
                 }
 
                 if (post != null) {
                     KitText("Post #${post.id}", Kit.type.title, Kit.colors.text)
                     Spacer(Modifier.height(6.dp))
                     val details = buildList {
-                        add("Skor ${post.score}")
-                        post.durationSec?.let { add("Durasi %.1f dtk".format(it)) }
+                        add("Score ${post.score}")
+                        post.durationSec?.let { add("Duration %.1f s".format(it)) }
                         post.width?.let { w -> post.height?.let { h -> add("${w}×${h}") } }
                     }.joinToString("  •  ")
                     KitText(details, Kit.type.caption, Kit.colors.textMuted)
 
+                    Spacer(Modifier.height(14.dp))
+                    KitButton(
+                        text = if (download == DownloadState.Working) "Downloading..." else "Download",
+                        onClick = { startDownload(post) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    when (val state = download) {
+                        is DownloadState.Saved -> {
+                            Spacer(Modifier.height(6.dp))
+                            KitText("Saved to ${state.location}", Kit.type.caption, Kit.colors.accent)
+                        }
+                        is DownloadState.Failed -> {
+                            Spacer(Modifier.height(6.dp))
+                            KitText(state.message, Kit.type.caption, Kit.colors.danger)
+                        }
+                        else -> Unit
+                    }
+
                     if (post.tags.isNotEmpty()) {
                         Spacer(Modifier.height(14.dp))
-                        KitText("Tag", Kit.type.label, Kit.colors.accent)
+                        KitText("Tags", Kit.type.label, Kit.colors.accent)
                         Spacer(Modifier.height(6.dp))
                         Row(
                             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),

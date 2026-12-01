@@ -41,7 +41,7 @@ class SallyApi(
 
     suspend fun fetchPost(id: Long): Result<Post> =
         postRequest("id" to id.toString()).mapCatching {
-            it.firstOrNull() ?: throw ApiException("Post tidak ditemukan")
+            it.firstOrNull() ?: throw ApiException("Post not found")
         }
 
     /** Saran tag untuk satu kata yang sedang diketik. */
@@ -98,9 +98,9 @@ class SallyApi(
             text.startsWith("[") -> json.decodeFromString<List<RawPost>>(text).mapNotNull { it.toPost() }
             text.startsWith("{") -> {
                 val error = json.decodeFromString<ApiError>(text)
-                throw ApiException(error.message ?: "Pencarian sedang tidak tersedia")
+                throw ApiException(error.message ?: "Search is currently unavailable")
             }
-            else -> throw ApiException("Respons API tidak dikenali")
+            else -> throw ApiException("Unrecognized API response")
         }
     }
 

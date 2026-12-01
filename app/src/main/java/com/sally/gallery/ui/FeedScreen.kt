@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -27,13 +28,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.sally.gallery.data.MediaFilter
-import com.sally.gallery.data.MediaType
 import com.sally.gallery.data.Post
 import com.sally.gallery.data.PostCache
 import com.sally.gallery.data.SallyApi
@@ -42,19 +43,16 @@ import com.sally.gallery.data.TimeRange
 import com.sally.gallery.data.applyLocal
 import com.sally.gallery.kit.Glyph
 import com.sally.gallery.kit.Kit
-import com.sally.gallery.kit.KitButton
 import com.sally.gallery.kit.KitChip
+import com.sally.gallery.kit.KitGhostButton
 import com.sally.gallery.kit.KitIconButton
 import com.sally.gallery.kit.KitSearchField
 import com.sally.gallery.kit.KitSpinner
 import com.sally.gallery.kit.KitText
-import com.sally.gallery.kit.blur.blurBackdrop
 import com.sally.gallery.nativecore.NativeTagTrie
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import com.sally.gallery.net.Network
 
 data class FeedUiState(
@@ -132,6 +130,7 @@ class FeedViewModel : ViewModel() {
         if (serverChanged) submit() else recomputeVisible()
     }
 
+    /** Dipanggil grid saat layar mendekati akhir daftar (infinite scroll). */
     fun loadMore() {
         if (state.loading || !state.hasMore) return
         load(state.page + 1)
@@ -162,7 +161,7 @@ class FeedViewModel : ViewModel() {
                     recomputeVisible()
                 },
                 onFailure = { e ->
-                    state = state.copy(loading = false, error = e.message ?: "Gagal memuat")
+                    state = state.copy(loading = false, error = e.message ?: "Failed to load")
                 },
             )
         }
@@ -226,11 +225,14 @@ fun FeedScreen(
                 state = vm.gridState,
                 onClick = onPost,
                 topPadding = headerHeight + 8.dp,
+                onNearEnd = vm::loadMore,
                 footer = {
                     when {
                         s.loading -> KitSpinner(Modifier.padding(16.dp).size(28.dp))
-                        s.hasMore && s.raw.isNotEmpty() -> KitButton("Muat lebih banyak", vm::loadMore, Modifier.padding(12.dp))
-                        s.raw.isEmpty() -> KitText("Tidak ada hasil", Kit.type.body, Kit.colors.textMuted, Modifier.padding(16.dp))
+                        s.error != null && s.raw.isNotEmpty() ->
+                            KitGhostButton("Try again", vm::retry, Modifier.padding(12.dp))
+                        s.raw.isEmpty() -> KitText("No results", Kit.type.body, Kit.colors.textMuted, Modifier.padding(16.dp))
+                        !s.hasMore -> KitText("End of results", Kit.type.caption, Kit.colors.textMuted, Modifier.padding(16.dp))
                     }
                 },
             )
@@ -259,11 +261,12 @@ fun FeedScreen(
 
             if (s.suggestions.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
-                // Popup saran tag mengambang di bawah search bar, jadi container-nya yang diblur.
+                // Popup saran tag mengambang di bawah search bar.
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .blurBackdrop(14.dp, tint = Kit.colors.surface.copy(alpha = 0.5f))
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Kit.colors.surface)
                         .padding(6.dp)
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -275,10 +278,11 @@ fun FeedScreen(
             }
 
             Spacer(Modifier.height(8.dp))
-            val title = if (s.searchedTerms.isEmpty()) "Terbaru" else "Hasil: ${s.searchedTerms.joinToString(", ")}"
+            val title = if (s.searchedTerms.isEmpty()) "Newest" else "Results: ${s.searchedTerms.joinToString(", ")}"
             Column(
                 Modifier
-                    .blurBackdrop(14.dp, tint = Kit.colors.surface.copy(alpha = 0.45f))
+                    .clip(RoundedCornerShape(Kit.radius))
+                    .background(Kit.colors.surface)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             ) {
                 KitText(title, Kit.type.title, Kit.colors.text)

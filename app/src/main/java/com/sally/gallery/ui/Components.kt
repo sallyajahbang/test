@@ -2,7 +2,6 @@ package com.sally.gallery.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -25,6 +24,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,15 +61,36 @@ data class FilterState(
     val media: MediaFilter,
 )
 
-/** Grid Home. Tile diberi tinggi minimal 160dp supaya placeholder tetap terlihat saat memuat. */
+/** Jarak (dalam item) dari akhir daftar saat halaman berikutnya mulai dimuat. */
+private const val PREFETCH_DISTANCE = 12
+
+/**
+ * Grid Home dengan infinite scroll. Saat item yang tampil sudah dekat akhir daftar,
+ * [onNearEnd] dipanggil untuk memuat halaman berikutnya.
+ * Tile diberi tinggi minimal 160dp supaya placeholder tetap terlihat saat memuat.
+ */
 @Composable
 fun PostGrid(
     posts: List<Post>,
     state: LazyGridState,
     onClick: (Post, Rect) -> Unit,
     topPadding: Dp,
+    onNearEnd: () -> Unit,
     footer: @Composable () -> Unit,
 ) {
+    val nearEnd by remember(posts.size) {
+        derivedStateOf {
+            // Indeks footer sama dengan jumlah post, jadi item terakhir yang tampil bisa melewati daftar.
+            val lastVisible = state.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            posts.isNotEmpty() && lastVisible >= posts.size - PREFETCH_DISTANCE
+        }
+    }
+    // Dijalankan ulang saat jumlah post berubah, supaya halaman berikutnya tetap dimuat
+    // kalau pemuatan sebelumnya selesai dan layar masih dekat akhir daftar.
+    LaunchedEffect(nearEnd, posts.size) {
+        if (nearEnd) onNearEnd()
+    }
+
     LazyVerticalGrid(
         columns = GridCells.Adaptive(150.dp),
         state = state,
@@ -144,22 +166,22 @@ fun FilterDialog(
 
     KitDialog(
         title = "Filter",
-        confirmText = "Terapkan",
+        confirmText = "Apply",
         onConfirm = { onApply(draft) },
         onDismiss = onDismiss,
     ) {
         Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
-            GroupTitle("Urutkan")
+            GroupTitle("Sort")
             SortMode.entries.forEach { mode ->
                 KitRadioRow(mode.label, draft.sort == mode) { draft = draft.copy(sort = mode) }
             }
             Spacer(Modifier.height(10.dp))
-            GroupTitle("Waktu")
+            GroupTitle("Time")
             TimeRange.entries.forEach { range ->
                 KitRadioRow(range.label, draft.time == range) { draft = draft.copy(time = range) }
             }
             Spacer(Modifier.height(10.dp))
-            GroupTitle("Jenis")
+            GroupTitle("Type")
             MediaFilter.entries.forEach { media ->
                 KitRadioRow(media.label, draft.media == media) { draft = draft.copy(media = media) }
             }
@@ -183,6 +205,6 @@ fun ErrorState(message: String, onRetry: () -> Unit) {
     ) {
         KitText(message, Kit.type.body, Kit.colors.danger)
         Spacer(Modifier.height(12.dp))
-        KitGhostButton("Coba lagi", onRetry)
+        KitGhostButton("Try again", onRetry)
     }
 }

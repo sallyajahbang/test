@@ -1,12 +1,7 @@
 package com.sally.gallery.kit
 
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.Modifier
-import com.sally.gallery.kit.blur.BlurSource
-import com.sally.gallery.kit.blur.LocalBlurSource
-import com.sally.gallery.kit.blur.rememberBlurSource
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
@@ -68,14 +63,10 @@ object Kit {
 
 @Composable
 fun KitTheme(content: @Composable () -> Unit) {
-    val blur = rememberBlurSource()
     CompositionLocalProvider(
         LocalKitColors provides defaultColors,
         LocalKitTypography provides defaultTypography,
-        LocalBlurSource provides blur,
     ) {
-        BlurSource(blur, Modifier.fillMaxSize()) {
-            content()
-        }
+        content()
     }
 }

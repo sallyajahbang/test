@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -45,7 +46,6 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.sally.gallery.kit.Glyph
-import com.sally.gallery.kit.blur.blurBackdrop
 import com.sally.gallery.kit.Kit
 import com.sally.gallery.kit.KitIconButton
 import com.sally.gallery.kit.KitSpinner
@@ -184,7 +184,8 @@ private fun SeekBar(progress: Float, onSeek: (Float) -> Unit) {
         Modifier
             .fillMaxWidth()
             .height(24.dp)
-            .blurBackdrop(12.dp, lens = 0.dp, tint = Color(0x33000000))
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0x66000000))
             .onSizeChanged { width = it.width.toFloat().coerceAtLeast(1f) }
             .pointerInput(Unit) {
                 detectTapGestures { offset -> onSeek((offset.x / width).coerceIn(0f, 1f)) }

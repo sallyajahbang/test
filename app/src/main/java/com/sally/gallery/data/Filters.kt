@@ -6,28 +6,28 @@ package com.sally.gallery.data
  * Verifikasi meta-tag sort:* di cheatsheet API sebelum rilis.
  */
 enum class SortMode(val label: String, val serverTag: String?) {
-    NEWEST("Terbaru", "sort:id:desc"),
-    OLDEST("Terlama", "sort:id:asc"),
-    POPULAR("Popularitas tertinggi", "sort:score:desc"),
-    LEAST_POPULAR("Popularitas terendah", "sort:score:asc"),
-    LONGEST("Durasi terpanjang", null),
-    SHORTEST("Durasi terpendek", null),
+    NEWEST("Newest", "sort:id:desc"),
+    OLDEST("Oldest", "sort:id:asc"),
+    POPULAR("Most popular", "sort:score:desc"),
+    LEAST_POPULAR("Least popular", "sort:score:asc"),
+    LONGEST("Longest duration", null),
+    SHORTEST("Shortest duration", null),
 }
 
 /** Filter waktu diterapkan di sisi aplikasi terhadap created_at. */
 enum class TimeRange(val label: String, val seconds: Long?) {
-    ANY("Kapan saja", null),
-    HOUR("1 jam terakhir", 3_600L),
-    DAY("24 jam terakhir", 86_400L),
-    WEEK("7 hari terakhir", 7 * 86_400L),
-    MONTH("30 hari terakhir", 30 * 86_400L),
-    YEAR("1 tahun terakhir", 365 * 86_400L),
+    ANY("Any time", null),
+    HOUR("Last hour", 3_600L),
+    DAY("Last 24 hours", 86_400L),
+    WEEK("Last 7 days", 7 * 86_400L),
+    MONTH("Last 30 days", 30 * 86_400L),
+    YEAR("Last year", 365 * 86_400L),
 }
 
 enum class MediaFilter(val label: String) {
-    ALL("Semua"),
-    VIDEO("Video"),
-    IMAGE("Gambar"),
+    ALL("All"),
+    VIDEO("Videos"),
+    IMAGE("Images"),
 }
 
 /** Filter lokal: waktu, jenis media, dan urutan durasi. */
