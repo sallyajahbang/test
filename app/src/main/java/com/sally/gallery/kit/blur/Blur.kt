@@ -31,11 +31,9 @@ import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.ImageShader
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.ShaderBrush
-import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.layout.boundsInWindow
@@ -291,7 +289,7 @@ fun Modifier.blurBackdrop(
             // Tint dan tekstur noise halus di atas blur.
             clipPath(path) {
                 drawRect(color = tint, alpha = alpha)
-                drawRect(brush = ShaderBrush(noiseShader), alpha = NOISE_ALPHA * alpha)
+                drawNoise(noiseTile, w, h, NOISE_ALPHA * alpha)
             }
 
             // Kilau tepi bergradasi: terang di kiri atas, redup di tengah, terang lagi di kanan bawah.
@@ -323,8 +321,8 @@ private fun roundRectPath(w: Float, h: Float, inset: Float, radius: Float): Path
     }
 }
 
-/** Tekstur noise 128x128 yang di-tile. Dibuat sekali, tidak per frame. */
-private val noiseShader: ImageShader by lazy {
+/** Tile noise 128x128. Dibuat sekali, tidak per frame. */
+private val noiseTile: ImageBitmap by lazy {
     val size = 128
     val rnd = java.util.Random(7L)
     val pixels = IntArray(size * size) {
@@ -332,8 +330,35 @@ private val noiseShader: ImageShader by lazy {
         // Alpha rendah supaya noise terasa seperti butiran, bukan bintik kasar.
         (0x40 shl 24) or (v shl 16) or (v shl 8) or v
     }
-    val bitmap = Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
-    ImageShader(bitmap.asImageBitmap(), TileMode.Repeated, TileMode.Repeated)
+    Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888).asImageBitmap()
+}
+
+/**
+ * Menggambar tile noise berulang untuk menutup area w x h.
+ * Pengganti ImageShader, yang tidak tersedia di Compose versi ini.
+ * Tile di tepi kanan dan bawah dipotong supaya tidak keluar dari area.
+ */
+private fun DrawScope.drawNoise(tile: ImageBitmap, w: Float, h: Float, alpha: Float) {
+    val tileW = tile.width
+    val tileH = tile.height
+    var y = 0
+    while (y < h) {
+        var x = 0
+        while (x < w) {
+            val cw = minOf(tileW.toFloat(), w - x).roundToInt().coerceAtLeast(1)
+            val ch = minOf(tileH.toFloat(), h - y).roundToInt().coerceAtLeast(1)
+            drawImage(
+                image = tile,
+                srcOffset = IntOffset.Zero,
+                srcSize = IntSize(cw, ch),
+                dstOffset = IntOffset(x.roundToInt(), y.roundToInt()),
+                dstSize = IntSize(cw, ch),
+                alpha = alpha,
+            )
+            x += tileW
+        }
+        y += tileH
+    }
 }
 
 private fun View.screenOffset(): IntOffset {
