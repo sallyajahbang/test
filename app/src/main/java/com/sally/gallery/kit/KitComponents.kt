@@ -46,6 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.sally.gallery.kit.blur.ChamferShape
 import com.sally.gallery.kit.blur.blurBackdrop
 
 /** Teks dengan gaya dan warna dari Kit. Tidak memakai Text dari Material. */
@@ -68,9 +69,11 @@ fun KitText(
 
 @Composable
 fun KitButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    // Ripple klik di-clip ke bentuk miring yang sama dengan blur.
     Box(
         modifier
             .blurBackdrop(Kit.radius, tint = Kit.colors.accent.copy(alpha = 0.55f))
+            .clip(ChamferShape(Kit.radius))
             .clickable(onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 11.dp),
         contentAlignment = Alignment.Center,
@@ -84,6 +87,7 @@ fun KitGhostButton(text: String, onClick: () -> Unit, modifier: Modifier = Modif
     Box(
         modifier
             .blurBackdrop(Kit.radius, tint = Kit.colors.surfaceHigh.copy(alpha = 0.5f))
+            .clip(ChamferShape(Kit.radius))
             .clickable(onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 11.dp),
         contentAlignment = Alignment.Center,
@@ -117,7 +121,8 @@ fun KitIconButton(
     Box(
         modifier
             .size(40.dp)
-            .blurBackdrop(20.dp, tint = Kit.colors.surfaceHigh.copy(alpha = 0.5f))
+            .blurBackdrop(20.dp, tint = Kit.colors.surfaceHigh.copy(alpha = 0.5f), circle = true)
+            .clip(CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {

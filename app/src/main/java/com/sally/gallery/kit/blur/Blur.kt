@@ -24,13 +24,14 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -39,9 +40,11 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.roundToInt
@@ -60,8 +63,12 @@ import kotlin.math.roundToInt
  * Snapshot hanya diambil selama ada komponen blur yang tampil.
  */
 
-private const val DOWNSCALE = 4
-private const val MAX_RADIUS = 25f
+// Lebih kecil dan radius lebih rendah = lebih ringan dan blur lebih halus.
+private const val DOWNSCALE = 6
+private const val MAX_RADIUS = 10f
+
+// Snapshot diambil tiap N frame. Angka 2 berarti 30 fps, cukup untuk latar yang diam.
+private const val CAPTURE_EVERY_N_FRAMES = 2
 
 internal class BlurEngine(context: Context) {
     private val rs = RenderScript.create(context)
@@ -172,10 +179,13 @@ fun BlurSource(
     LaunchedEffect(state, view) {
         snapshotFlow { state.consumers > 0 }.collectLatest { active ->
             if (active) {
+                var frame = 0
                 while (true) {
                     withFrameNanos {
-                        state.capture(view)
-                        state.tick++
+                        if (frame++ % CAPTURE_EVERY_N_FRAMES == 0) {
+                            state.capture(view)
+                            state.tick++
+                        }
                     }
                 }
             }
@@ -247,9 +257,11 @@ fun Modifier.blurBackdrop(
             val srcW = ((size.width - 2 * lensPx) * k).roundToInt().coerceIn(1, snap.width - left)
             val srcH = ((size.height - 2 * lensPx) * k).roundToInt().coerceIn(1, snap.height - top)
 
-            val cornerPx = if (circle) minOf(size.width, size.height) / 2f else radiusPx
-            val path = Path().apply {
-                addRoundRect(RoundRect(0f, 0f, size.width, size.height, CornerRadius(cornerPx)))
+            // Sudut dimiringkan (chamfer). Lingkaran tetap bulat.
+            val path = if (circle) {
+                Path().apply { addOval(Rect(0f, 0f, size.width, size.height)) }
+            } else {
+                chamferPath(size.width, size.height, radiusPx)
             }
             val dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt())
 
@@ -271,6 +283,30 @@ fun Modifier.blurBackdrop(
                 style = Stroke(width = strokePx),
             )
         }
+}
+
+/** Path persegi dengan keempat sudut dipotong miring sepanjang [cut] px. */
+fun chamferPath(width: Float, height: Float, cut: Float): Path {
+    val c = cut.coerceIn(0f, minOf(width, height) / 2f)
+    return Path().apply {
+        moveTo(c, 0f)
+        lineTo(width - c, 0f)
+        lineTo(width, c)
+        lineTo(width, height - c)
+        lineTo(width - c, height)
+        lineTo(c, height)
+        lineTo(0f, height - c)
+        lineTo(0f, c)
+        close()
+    }
+}
+
+/** Shape miring untuk clip dan ripple klik, supaya sama dengan efek blur di belakangnya. */
+class ChamferShape(private val cut: Dp) : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        val c = with(density) { cut.toPx() }
+        return Outline.Generic(chamferPath(size.width, size.height, c))
+    }
 }
 
 private fun View.screenOffset(): IntOffset {
