@@ -24,14 +24,17 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.ImageShader
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -40,11 +43,9 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.roundToInt
@@ -53,14 +54,15 @@ import kotlin.math.roundToInt
  * Library blur buatan sendiri untuk Android 10 (API 29).
  *
  * Cara kerja:
- * 1. Tiap frame, seluruh tampilan utama digambar ulang ke bitmap berukuran 1/4.
+ * 1. Tiap N frame, seluruh tampilan utama digambar ke bitmap berukuran 1/6.
  *    Komponen blur tidak ikut digambar (flag recording), supaya blur tidak menumpuk.
  * 2. Bitmap kecil itu di-blur dengan RenderScript (ScriptIntrinsicBlur).
- * 3. Komponen dengan Modifier.blurBackdrop menggambar bagian hasil blur di bawahnya,
- *    diperbesar sedikit di tepi supaya sudut terlihat melengkung (efek lensa).
+ * 3. Komponen dengan Modifier.blurBackdrop menggambar hasil blur di bawahnya dengan:
+ *    - distorsi tepi bertingkat (efek liquid glass), tepi mengambil sampel dari area dalam
+ *    - tint dan tekstur noise halus
+ *    - kilau tepi bergradasi
  *
- * RenderEffect tidak tersedia di API 29, jadi blur dilakukan lewat snapshot.
- * Snapshot hanya diambil selama ada komponen blur yang tampil.
+ * AGSL (shader per piksel) baru ada di API 33, jadi distorsi dibuat dengan lapisan clip.
  */
 
 // Lebih kecil dan radius lebih rendah = lebih ringan dan blur lebih halus.
@@ -69,6 +71,12 @@ private const val MAX_RADIUS = 10f
 
 // Snapshot diambil tiap N frame. Angka 2 berarti 30 fps, cukup untuk latar yang diam.
 private const val CAPTURE_EVERY_N_FRAMES = 2
+
+// Jumlah lapis distorsi tepi (liquid glass). Makin banyak makin halus, tapi makin berat.
+private const val GLASS_STEPS = 8
+
+// Kekuatan noise di atas blur, 0..1.
+private const val NOISE_ALPHA = 0.10f
 
 internal class BlurEngine(context: Context) {
     private val rs = RenderScript.create(context)
@@ -122,7 +130,7 @@ class BlurSourceState internal constructor(context: Context) {
     /** Jumlah komponen blur yang sedang tampil. Nol berarti snapshot berhenti. */
     var consumers by mutableIntStateOf(0)
 
-    /** Dinaikkan tiap frame saat snapshot aktif, dipakai untuk memicu gambar ulang. */
+    /** Dinaikkan tiap snapshot baru, dipakai untuk memicu gambar ulang. */
     var tick by mutableLongStateOf(0L)
 
     /** 0..1. Dipakai untuk animasi kemunculan blur. */
@@ -175,7 +183,7 @@ fun BlurSource(
 ) {
     val view = LocalView.current
 
-    // Selama ada komponen blur, snapshot diambil tiap frame dan layar digambar ulang.
+    // Selama ada komponen blur, snapshot diambil dan layar digambar ulang.
     LaunchedEffect(state, view) {
         snapshotFlow { state.consumers > 0 }.collectLatest { active ->
             if (active) {
@@ -203,13 +211,13 @@ fun BlurSource(
 }
 
 /**
- * Efek blur untuk komponen. Menggambar bagian snapshot di bawah komponen
- * dengan tepi yang sedikit diperbesar (distorsi lensa di sudut), lalu tint dan kilau tepi.
+ * Efek liquid glass untuk komponen: blur dengan distorsi di tepi, tekstur noise,
+ * dan kilau tepi. Sudut tetap bulat, atau lingkaran kalau [circle] true.
  *
  * @param cornerRadius radius sudut komponen
- * @param lens seberapa besar tepi diperbesar untuk efek distorsi
+ * @param lens seberapa kuat tepi membengkok (distorsi)
  * @param tint warna tipis di atas blur
- * @param circle kalau true, sudut dibuat setengah lebar/tinggi terkecil (lingkaran atau kapsul)
+ * @param circle kalau true, bentuknya lingkaran atau kapsul
  */
 @Composable
 fun Modifier.blurBackdrop(
@@ -252,61 +260,80 @@ fun Modifier.blurBackdrop(
             val dy = (origin.y - source.rootOnScreen.y).toFloat()
             val k = source.scale
 
-            val left = ((bounds.left + dx + lensPx) * k).roundToInt().coerceIn(0, snap.width - 1)
-            val top = ((bounds.top + dy + lensPx) * k).roundToInt().coerceIn(0, snap.height - 1)
-            val srcW = ((size.width - 2 * lensPx) * k).roundToInt().coerceIn(1, snap.width - left)
-            val srcH = ((size.height - 2 * lensPx) * k).roundToInt().coerceIn(1, snap.height - top)
+            val w = size.width
+            val h = size.height
+            val cornerPx = if (circle) minOf(w, h) / 2f else radiusPx
+            val dstSize = IntSize(w.roundToInt(), h.roundToInt())
+            val path = roundRectPath(w, h, 0f, cornerPx)
 
-            // Sudut dimiringkan (chamfer). Lingkaran tetap bulat.
-            val path = if (circle) {
-                Path().apply { addOval(Rect(0f, 0f, size.width, size.height)) }
-            } else {
-                chamferPath(size.width, size.height, radiusPx)
+            // Liquid glass: beberapa lapis dari tepi ke pusat. Lapis tepi mengambil sampel
+            // dari area yang lebih ke dalam (diperbesar), jadi pinggir terlihat membengkok.
+            // Lapis berikutnya menimpa bagian dalamnya dengan pembesaran yang lebih kecil.
+            for (i in 0 until GLASS_STEPS) {
+                val f = i.toFloat() / GLASS_STEPS
+                val dInset = lensPx * f
+                val sInset = lensPx * (1f - f)
+                val sl = ((bounds.left + dx + sInset) * k).roundToInt().coerceIn(0, snap.width - 1)
+                val st = ((bounds.top + dy + sInset) * k).roundToInt().coerceIn(0, snap.height - 1)
+                val sw = ((w - 2 * sInset) * k).roundToInt().coerceIn(1, snap.width - sl)
+                val sh = ((h - 2 * sInset) * k).roundToInt().coerceIn(1, snap.height - st)
+                clipPath(roundRectPath(w, h, dInset, cornerPx - dInset)) {
+                    drawImage(
+                        image = snap,
+                        srcOffset = IntOffset(sl, st),
+                        srcSize = IntSize(sw, sh),
+                        dstSize = dstSize,
+                        alpha = alpha,
+                    )
+                }
             }
-            val dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt())
 
+            // Tint dan tekstur noise halus di atas blur.
             clipPath(path) {
-                drawImage(
-                    image = snap,
-                    srcOffset = IntOffset(left, top),
-                    srcSize = IntSize(srcW, srcH),
-                    dstSize = dstSize,
-                    alpha = alpha,
-                )
                 drawRect(color = tint, alpha = alpha)
+                drawRect(brush = ShaderBrush(noiseShader), alpha = NOISE_ALPHA * alpha)
             }
-            // Kilau di tepi, memberi kesan kaca yang melengkung.
+
+            // Kilau tepi bergradasi: terang di kiri atas, redup di tengah, terang lagi di kanan bawah.
             drawPath(
                 path = path,
-                brush = Brush.verticalGradient(listOf(Color(0x59FFFFFF), Color.Transparent)),
+                brush = Brush.linearGradient(
+                    colors = listOf(Color(0xA6FFFFFF), Color(0x00FFFFFF), Color(0x66FFFFFF)),
+                    start = Offset.Zero,
+                    end = Offset(w, h),
+                ),
                 alpha = alpha,
-                style = Stroke(width = strokePx),
+                style = Stroke(width = strokePx * 1.5f),
             )
         }
 }
 
-/** Path persegi dengan keempat sudut dipotong miring sepanjang [cut] px. */
-fun chamferPath(width: Float, height: Float, cut: Float): Path {
-    val c = cut.coerceIn(0f, minOf(width, height) / 2f)
+/** Path rounded rect yang di-inset. Dipakai untuk lapis liquid glass dan area blur. */
+private fun roundRectPath(w: Float, h: Float, inset: Float, radius: Float): Path {
     return Path().apply {
-        moveTo(c, 0f)
-        lineTo(width - c, 0f)
-        lineTo(width, c)
-        lineTo(width, height - c)
-        lineTo(width - c, height)
-        lineTo(c, height)
-        lineTo(0f, height - c)
-        lineTo(0f, c)
-        close()
+        addRoundRect(
+            RoundRect(
+                inset,
+                inset,
+                w - inset,
+                h - inset,
+                CornerRadius(maxOf(0f, radius)),
+            ),
+        )
     }
 }
 
-/** Shape miring untuk clip dan ripple klik, supaya sama dengan efek blur di belakangnya. */
-class ChamferShape(private val cut: Dp) : Shape {
-    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
-        val c = with(density) { cut.toPx() }
-        return Outline.Generic(chamferPath(size.width, size.height, c))
+/** Tekstur noise 128x128 yang di-tile. Dibuat sekali, tidak per frame. */
+private val noiseShader: ImageShader by lazy {
+    val size = 128
+    val rnd = java.util.Random(7L)
+    val pixels = IntArray(size * size) {
+        val v = rnd.nextInt(256)
+        // Alpha rendah supaya noise terasa seperti butiran, bukan bintik kasar.
+        (0x40 shl 24) or (v shl 16) or (v shl 8) or v
     }
+    val bitmap = Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
+    ImageShader(bitmap.asImageBitmap(), TileMode.Repeated, TileMode.Repeated)
 }
 
 private fun View.screenOffset(): IntOffset {
