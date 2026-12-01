@@ -6,6 +6,7 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.sally.gallery.data.BlockedTags
+import com.sally.gallery.data.DownloadManager
 import com.sally.gallery.net.Network
 
 /**
@@ -17,6 +18,7 @@ class GalleryApp : Application(), ImageLoaderFactory {
         super.onCreate()
         // Tag yang disembunyikan harus siap sebelum Home pertama kali menyaring hasil.
         BlockedTags.init(this)
+        DownloadManager.init(this)
     }
 
     override fun newImageLoader(): ImageLoader {

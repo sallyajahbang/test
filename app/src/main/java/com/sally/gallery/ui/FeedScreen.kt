@@ -210,6 +210,7 @@ class FeedViewModel : ViewModel() {
 fun FeedScreen(
     initialQuery: String,
     onPost: (Post, Rect) -> Unit,
+    onOpenDownloads: () -> Unit,
     vm: FeedViewModel = viewModel(),
 ) {
     val s = vm.state
@@ -268,6 +269,8 @@ fun FeedScreen(
                     onClear = vm::clearQuery,
                     modifier = Modifier.weight(1f),
                 )
+                Spacer(Modifier.width(8.dp))
+                KitIconButton(Glyph.DOWNLOAD, onClick = onOpenDownloads)
                 Spacer(Modifier.width(8.dp))
                 KitIconButton(Glyph.FILTER, onClick = { showFilter = true })
             }

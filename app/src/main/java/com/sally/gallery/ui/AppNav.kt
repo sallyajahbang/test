@@ -16,6 +16,7 @@ import androidx.navigation.navArgument
 import com.sally.gallery.kit.Kit
 
 private const val HOME_ROUTE = "home?q={q}"
+private const val DOWNLOADS_ROUTE = "downloads"
 
 @Composable
 fun AppNav() {
@@ -37,6 +38,9 @@ fun AppNav() {
                         TransitionHub.setSource(post.id, bounds)
                         nav.navigate("viewer/${post.id}")
                     },
+                    onOpenDownloads = {
+                        nav.navigate(DOWNLOADS_ROUTE) { launchSingleTop = true }
+                    },
                 )
             }
 
@@ -53,13 +57,20 @@ fun AppNav() {
                 ViewerScreen(
                     postId = id,
                     onBack = { nav.popBackStack() },
-                    onPostClick = { next -> nav.navigate("viewer/$next") },
                     onTagClick = { tag ->
                         nav.navigate("home?q=${Uri.encode(tag)}") {
                             popUpTo(HOME_ROUTE) { inclusive = true }
                         }
                     },
+                    onPostClick = { next -> nav.navigate("viewer/$next") },
+                    onOpenDownloads = {
+                        nav.navigate(DOWNLOADS_ROUTE) { launchSingleTop = true }
+                    },
                 )
+            }
+
+            composable(DOWNLOADS_ROUTE) {
+                DownloadsScreen(onBack = { nav.popBackStack() })
             }
         }
     }

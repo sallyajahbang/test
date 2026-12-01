@@ -5,57 +5,28 @@ import android.content.Context
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
-import android.webkit.MimeTypeMap
-import com.sally.gallery.net.Network
-import okhttp3.Request
 import java.io.File
-import java.io.InputStream
-
-/** Status tombol download di layar Lihat. */
-sealed interface DownloadState {
-    data object Idle : DownloadState
-    data object Working : DownloadState
-    data class Saved(val location: String) : DownloadState
-    data class Failed(val message: String) : DownloadState
-}
+import java.io.FileInputStream
 
 /**
- * Menyimpan media asli ke penyimpanan perangkat.
+ * Memindahkan file yang sudah selesai diunduh ke folder Download yang bisa dilihat user.
  * - Android 10 ke atas: Downloads/SallyGallery lewat MediaStore, tanpa izin tambahan.
  * - Android 8 dan 9: folder khusus app di penyimpanan eksternal, juga tanpa izin tambahan.
- * Unduhan memakai Network.client, jadi tetap lewat DNS-over-HTTPS.
  */
 object Downloader {
     private const val FOLDER = "SallyGallery"
 
-    /** Dipanggil dari background thread. Hasilnya lokasi file yang bisa ditampilkan ke user. */
-    fun save(context: Context, post: Post): Result<String> = runCatching {
-        val ext = post.mediaUrl.substringBefore('?').substringAfterLast('.', "")
-            .lowercase()
-            .ifEmpty { if (post.type == MediaType.VIDEO) "mp4" else "jpg" }
-        val name = "sally_${post.id}.$ext"
-        val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
-            ?: if (post.type == MediaType.VIDEO) "video/mp4" else "image/jpeg"
-
-        val request = Request.Builder()
-            .url(post.mediaUrl)
-            .header("User-Agent", "SallyGallery/0.1")
-            .build()
-
-        Network.client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw ApiException("Download failed: HTTP ${response.code}")
-            val body = response.body ?: throw ApiException("Download failed: empty response")
-            body.byteStream().use { input ->
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    saveWithMediaStore(context, name, mime, input)
-                } else {
-                    saveToAppFolder(context, name, input)
-                }
-            }
+    /** Mengembalikan lokasi file hasil yang bisa ditampilkan ke user. */
+    fun publish(context: Context, name: String, mime: String, source: File): String {
+        if (source.length() <= 0L) throw ApiException("Download produced an empty file")
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            publishWithMediaStore(context, name, mime, source)
+        } else {
+            publishToAppFolder(context, name, source)
         }
     }
 
-    private fun saveWithMediaStore(context: Context, name: String, mime: String, input: InputStream): String {
+    private fun publishWithMediaStore(context: Context, name: String, mime: String, source: File): String {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, name)
@@ -67,9 +38,9 @@ object Downloader {
         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
             ?: throw ApiException("Could not create file")
         try {
-            val copied = resolver.openOutputStream(uri)?.use { out -> input.copyTo(out) }
-                ?: throw ApiException("Could not open file for writing")
-            if (copied <= 0L) throw ApiException("Download produced an empty file")
+            resolver.openOutputStream(uri)?.use { out ->
+                FileInputStream(source).use { input -> input.copyTo(out) }
+            } ?: throw ApiException("Could not open file for writing")
             resolver.update(
                 uri,
                 ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) },
@@ -83,11 +54,13 @@ object Downloader {
         return "Downloads/$FOLDER/$name"
     }
 
-    private fun saveToAppFolder(context: Context, name: String, input: InputStream): String {
+    private fun publishToAppFolder(context: Context, name: String, source: File): String {
         val base = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
         val dir = File(base, FOLDER).apply { mkdirs() }
-        val file = File(dir, name)
-        file.outputStream().use { out -> input.copyTo(out) }
-        return file.absolutePath
+        val target = File(dir, name)
+        FileInputStream(source).use { input ->
+            target.outputStream().use { out -> input.copyTo(out) }
+        }
+        return target.absolutePath
     }
 }

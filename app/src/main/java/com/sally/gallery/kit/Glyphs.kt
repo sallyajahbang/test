@@ -15,7 +15,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 
 /** Ikon buatan sendiri, digambar langsung dengan Canvas dalam kotak 24x24. */
-enum class Glyph { SEARCH, CLOSE, PLAY, PAUSE, VOLUME_ON, VOLUME_OFF, BACK, FILTER, IMAGE, VIDEO }
+enum class Glyph { SEARCH, CLOSE, PLAY, PAUSE, VOLUME_ON, VOLUME_OFF, BACK, FILTER, IMAGE, VIDEO, DOWNLOAD }
 
 @Composable
 fun KitGlyph(glyph: Glyph, tint: Color, modifier: Modifier = Modifier.size(20.dp)) {
@@ -117,6 +117,18 @@ private fun DrawScope.drawGlyph(glyph: Glyph, tint: Color) {
                 close()
             }
             drawPath(hill, tint)
+        }
+
+        Glyph.DOWNLOAD -> {
+            // Panah ke bawah di atas garis dasar, seperti tray unduhan.
+            drawLine(color = tint, start = p(12f, 4f), end = p(12f, 15f), strokeWidth = thin, cap = round)
+            val arrow = Path().apply {
+                moveTo(7f * s, 11f * s)
+                lineTo(12f * s, 16f * s)
+                lineTo(17f * s, 11f * s)
+            }
+            drawPath(arrow, tint, style = Stroke(width = thin, cap = round))
+            drawLine(color = tint, start = p(4f, 20f), end = p(20f, 20f), strokeWidth = thin, cap = round)
         }
 
         Glyph.VIDEO -> {

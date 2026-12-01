@@ -4,29 +4,28 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -44,13 +43,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import coil.compose.AsyncImage
 import com.sally.gallery.data.BlockedTags
-import com.sally.gallery.data.DownloadState
-import com.sally.gallery.data.Downloader
+import com.sally.gallery.data.DownloadManager
+import com.sally.gallery.data.DownloadStatus
 import com.sally.gallery.data.MediaType
 import com.sally.gallery.data.Post
 import com.sally.gallery.data.PostCache
@@ -85,11 +83,11 @@ fun ViewerScreen(
     onBack: () -> Unit,
     onTagClick: (String) -> Unit,
     onPostClick: (Long) -> Unit,
+    onOpenDownloads: () -> Unit,
 ) {
     val api = remember { SallyApi(Network.client) }
     // Posisi thumbnail sumber, dibaca sekali saat layar dibuka.
     val source = remember(postId) { TransitionHub.takeFor(postId) }
-    val context = LocalContext.current
 
     val loaded by produceState<Result<Post>?>(initialValue = null, postId) {
         // Cache dulu, kalau tidak ada baru minta ke API. fetchPost sudah mengembalikan Result.
@@ -111,23 +109,14 @@ fun ViewerScreen(
             .take(RELATED_MAX)
     }
 
+    // Status unduhan post ini, diambil dari daftar global supaya tetap benar saat kembali ke layar ini.
+    val downloads by DownloadManager.items.collectAsState()
+    val download = downloads.firstOrNull { it.postId == postId }
+
     val progress = remember { Animatable(if (source != null) 0f else 1f) }
     var animDone by remember { mutableStateOf(source == null) }
     var panelWindowRect by remember { mutableStateOf<Rect?>(null) }
     val scope = rememberCoroutineScope()
-
-    var download by remember(postId) { mutableStateOf<DownloadState>(DownloadState.Idle) }
-
-    fun startDownload(target: Post) {
-        if (download == DownloadState.Working) return
-        download = DownloadState.Working
-        scope.launch {
-            download = withContext(Dispatchers.IO) { Downloader.save(context, target) }.fold(
-                onSuccess = { DownloadState.Saved(it) },
-                onFailure = { DownloadState.Failed(it.message ?: "Download failed") },
-            )
-        }
-    }
 
     LaunchedEffect(Unit) {
         if (source != null) {
@@ -244,20 +233,38 @@ fun ViewerScreen(
 
                     Spacer(Modifier.height(14.dp))
                     KitButton(
-                        text = if (download == DownloadState.Working) "Downloading..." else "Download",
-                        onClick = { startDownload(post) },
+                        text = when (download?.status) {
+                            null, DownloadStatus.CANCELLED, DownloadStatus.DONE -> "Download"
+                            DownloadStatus.QUEUED -> "Queued"
+                            DownloadStatus.RUNNING -> "Downloading..."
+                            DownloadStatus.PAUSED -> "Resume download"
+                            DownloadStatus.FAILED -> "Retry download"
+                        },
+                        onClick = {
+                            when (download?.status) {
+                                null, DownloadStatus.CANCELLED, DownloadStatus.DONE -> DownloadManager.enqueue(post)
+                                DownloadStatus.PAUSED, DownloadStatus.FAILED -> DownloadManager.resume(post.id)
+                                else -> onOpenDownloads()
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    when (val state = download) {
-                        is DownloadState.Saved -> {
-                            Spacer(Modifier.height(6.dp))
-                            KitText("Saved to ${state.location}", Kit.type.caption, Kit.colors.accent)
+                    Spacer(Modifier.height(8.dp))
+                    KitGhostButton("All downloads", onOpenDownloads, Modifier.fillMaxWidth())
+
+                    val d = download
+                    if (d != null) {
+                        when (d.status) {
+                            DownloadStatus.DONE -> {
+                                Spacer(Modifier.height(6.dp))
+                                KitText("Saved to ${d.location}", Kit.type.caption, Kit.colors.accent)
+                            }
+                            DownloadStatus.FAILED -> {
+                                Spacer(Modifier.height(6.dp))
+                                KitText(d.error ?: "Download failed", Kit.type.caption, Kit.colors.danger)
+                            }
+                            else -> Unit
                         }
-                        is DownloadState.Failed -> {
-                            Spacer(Modifier.height(6.dp))
-                            KitText(state.message, Kit.type.caption, Kit.colors.danger)
-                        }
-                        else -> Unit
                     }
 
                     if (post.tags.isNotEmpty()) {
@@ -278,13 +285,23 @@ fun ViewerScreen(
                         Spacer(Modifier.height(14.dp))
                         KitText("Related videos", Kit.type.label, Kit.colors.accent)
                         Spacer(Modifier.height(6.dp))
-                        LazyRow(
-                            Modifier.fillMaxWidth().height(100.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            items(related, key = { it.id }) { item ->
-                                RelatedTile(item) { onPostClick(item.id) }
+                        // Grid dua kolom yang ikut scroll bersama halaman. Dibuat dari baris biasa,
+                        // karena grid lazy tidak bisa ditaruh di dalam kolom yang sudah bisa di-scroll.
+                        related.chunked(2).forEach { pair ->
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                pair.forEach { item ->
+                                    RelatedTile(
+                                        post = item,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = { onPostClick(item.id) },
+                                    )
+                                }
+                                if (pair.size == 1) Spacer(Modifier.weight(1f))
                             }
+                            Spacer(Modifier.height(8.dp))
                         }
                     }
                 }
@@ -295,11 +312,10 @@ fun ViewerScreen(
 
 /** Kartu video terkait. Ketuk untuk membuka video tersebut di Lihat. */
 @Composable
-private fun RelatedTile(post: Post, onClick: () -> Unit) {
+private fun RelatedTile(post: Post, modifier: Modifier, onClick: () -> Unit) {
     Box(
-        Modifier
-            .width(160.dp)
-            .fillMaxSize()
+        modifier
+            .aspectRatio(16f / 10f)
             .clip(RoundedCornerShape(10.dp))
             .background(Kit.colors.surface)
             .clickable(onClick = onClick),
