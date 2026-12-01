@@ -24,6 +24,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.dp
 import com.sally.gallery.data.DownloadItem
 import com.sally.gallery.data.DownloadManager
 import com.sally.gallery.data.DownloadStatus
