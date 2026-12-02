@@ -40,6 +40,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.sally.gallery.data.Downloader
 import com.sally.gallery.kit.Glyph
 import com.sally.gallery.kit.Kit
 import com.sally.gallery.kit.KitGlyph
@@ -58,60 +59,100 @@ data class LocalMedia(
     val dateAdded: Long,
 )
 
-private const val LIBRARY_FOLDER = "SallyGallery"
 private val VIDEO_EXTENSIONS = setOf("mp4", "webm", "mkv", "mov")
 
 /**
  * Membaca daftar file hasil download. Dipanggil di thread IO.
- * - Android 10 ke atas: lewat MediaStore, jadi tetap ada setelah aplikasi ditutup.
- * - Android 8 dan 9: membaca folder khusus app.
+ * - Android 10 ke atas: gambar dan video dari koleksi Images dan Video (folder galeri),
+ *   ditambah hasil lama di folder Download. Semua lewat MediaStore, jadi tetap ada setelah app ditutup.
+ * - Android 8 dan 9: membaca folder publik Pictures dan Movies, ditambah folder khusus app.
  */
 fun loadLocalMedia(context: Context): List<LocalMedia> {
     val found = mutableListOf<LocalMedia>()
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        val projection = arrayOf(
-            MediaStore.Downloads._ID,
-            MediaStore.Downloads.DISPLAY_NAME,
-            MediaStore.Downloads.MIME_TYPE,
-            MediaStore.Downloads.DATE_ADDED,
+        found += queryCollection(
+            context,
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            "${Environment.DIRECTORY_PICTURES}/${Downloader.FOLDER}%",
+            forcedVideo = false,
         )
-        val selection = "${MediaStore.Downloads.RELATIVE_PATH} LIKE ?"
-        val args = arrayOf("${Environment.DIRECTORY_DOWNLOADS}/$LIBRARY_FOLDER%")
-        context.contentResolver.query(
+        found += queryCollection(
+            context,
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+            "${Environment.DIRECTORY_MOVIES}/${Downloader.FOLDER}%",
+            forcedVideo = true,
+        )
+        found += queryCollection(
+            context,
             MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-            projection,
-            selection,
-            args,
-            null,
-        )?.use { cursor ->
-            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads._ID)
-            val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.DISPLAY_NAME)
-            val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.MIME_TYPE)
-            val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.DATE_ADDED)
+            "${Environment.DIRECTORY_DOWNLOADS}/${Downloader.FOLDER}%",
+            forcedVideo = null,
+        )
+    } else {
+        found += listFolder(publicFolder(Environment.DIRECTORY_PICTURES), forcedVideo = false)
+        found += listFolder(publicFolder(Environment.DIRECTORY_MOVIES), forcedVideo = true)
+        val appFolder = File(
+            context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir,
+            Downloader.FOLDER,
+        )
+        found += listFolder(appFolder, forcedVideo = null)
+    }
+    return found.sortedByDescending { it.dateAdded }
+}
+
+/**
+ * Mengambil file dari satu koleksi MediaStore yang berada di folder [relativePath].
+ * [forcedVideo] null berarti jenis file ditentukan dari MIME type.
+ */
+private fun queryCollection(
+    context: Context,
+    collection: Uri,
+    relativePath: String,
+    forcedVideo: Boolean?,
+): List<LocalMedia> {
+    val result = mutableListOf<LocalMedia>()
+    val projection = arrayOf(
+        MediaStore.MediaColumns._ID,
+        MediaStore.MediaColumns.DISPLAY_NAME,
+        MediaStore.MediaColumns.MIME_TYPE,
+        MediaStore.MediaColumns.DATE_ADDED,
+    )
+    val selection = "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?"
+    context.contentResolver.query(collection, projection, selection, arrayOf(relativePath), null)
+        ?.use { cursor ->
+            val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+            val nameCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+            val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
+            val dateCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
             while (cursor.moveToNext()) {
-                val uri = ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cursor.getLong(idCol))
-                found += LocalMedia(
+                val uri = ContentUris.withAppendedId(collection, cursor.getLong(idCol))
+                result += LocalMedia(
                     name = cursor.getString(nameCol).orEmpty(),
                     uri = uri,
-                    isVideo = cursor.getString(mimeCol).orEmpty().startsWith("video/"),
+                    isVideo = forcedVideo ?: cursor.getString(mimeCol).orEmpty().startsWith("video/"),
                     dateAdded = cursor.getLong(dateCol),
                 )
             }
         }
-    } else {
-        val base = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
-        File(base, LIBRARY_FOLDER).listFiles()?.forEach { file ->
-            if (!file.isFile) return@forEach
-            found += LocalMedia(
+    return result
+}
+
+@Suppress("DEPRECATION")
+private fun publicFolder(type: String): File =
+    File(Environment.getExternalStoragePublicDirectory(type), Downloader.FOLDER)
+
+/** Daftar file di sebuah folder (Android 8 dan 9). */
+private fun listFolder(dir: File, forcedVideo: Boolean?): List<LocalMedia> =
+    dir.listFiles().orEmpty()
+        .filter { it.isFile }
+        .map { file ->
+            LocalMedia(
                 name = file.name,
                 uri = Uri.fromFile(file),
-                isVideo = file.extension.lowercase() in VIDEO_EXTENSIONS,
+                isVideo = forcedVideo ?: (file.extension.lowercase() in VIDEO_EXTENSIONS),
                 dateAdded = file.lastModified() / 1000,
             )
         }
-    }
-    return found.sortedByDescending { it.dateAdded }
-}
 
 /** Layar lihat media: grid gambar dan video hasil download. Ketuk untuk membuka. */
 @Composable
