@@ -46,6 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.sally.gallery.kit.motion.kitPress
 
 /** Teks dengan gaya dan warna dari Kit. Tidak memakai Text dari Material. */
 @Composable
@@ -71,7 +72,7 @@ fun KitButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) 
         modifier
             .clip(RoundedCornerShape(Kit.radius))
             .background(Kit.colors.accent)
-            .clickable(onClick = onClick)
+            .kitPress(onClick)
             .padding(horizontal = 18.dp, vertical = 11.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -85,7 +86,7 @@ fun KitGhostButton(text: String, onClick: () -> Unit, modifier: Modifier = Modif
         modifier
             .clip(RoundedCornerShape(Kit.radius))
             .background(Kit.colors.surfaceHigh)
-            .clickable(onClick = onClick)
+            .kitPress(onClick)
             .padding(horizontal = 18.dp, vertical = 11.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -99,7 +100,7 @@ fun KitChip(text: String, onClick: () -> Unit) {
         Modifier
             .clip(CircleShape)
             .background(Kit.colors.surfaceHigh)
-            .clickable(onClick = onClick)
+            .kitPress(onClick)
             .padding(horizontal = 12.dp, vertical = 6.dp),
     ) {
         KitText(text, Kit.type.caption, Kit.colors.text)
@@ -119,7 +120,7 @@ fun KitIconButton(
             .size(40.dp)
             .clip(CircleShape)
             .background(Kit.colors.surfaceHigh)
-            .clickable(onClick = onClick),
+            .kitPress(onClick),
         contentAlignment = Alignment.Center,
     ) {
         KitGlyph(glyph, color, Modifier.size(20.dp))

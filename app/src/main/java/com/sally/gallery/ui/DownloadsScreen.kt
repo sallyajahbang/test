@@ -3,7 +3,6 @@ package com.sally.gallery.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -16,7 +15,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -34,6 +32,7 @@ import com.sally.gallery.kit.Kit
 import com.sally.gallery.kit.KitGhostButton
 import com.sally.gallery.kit.KitIconButton
 import com.sally.gallery.kit.KitText
+import com.sally.gallery.kit.motion.KitProgressBar
 
 /** Daftar unduhan: progres, pause, lanjut, dan cancel. */
 @Composable
@@ -97,7 +96,8 @@ private fun DownloadRow(item: DownloadItem) {
 
         if (!item.isFinished) {
             Spacer(Modifier.height(8.dp))
-            ProgressBar(item.fraction)
+            // Null berarti ukuran belum diketahui, otomatis jadi loading bar.
+            KitProgressBar(item.fraction)
         }
 
         Spacer(Modifier.height(8.dp))
@@ -118,27 +118,6 @@ private fun DownloadRow(item: DownloadItem) {
                     KitIconButton(Glyph.CLOSE, onClick = { DownloadManager.remove(item.postId) })
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun ProgressBar(fraction: Float?) {
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .height(4.dp)
-            .clip(CircleShape)
-            .background(Kit.colors.surfaceHigh),
-    ) {
-        if (fraction != null) {
-            Box(
-                Modifier
-                    .fillMaxWidth(fraction)
-                    .height(4.dp)
-                    .clip(CircleShape)
-                    .background(Kit.colors.accent),
-            )
         }
     }
 }

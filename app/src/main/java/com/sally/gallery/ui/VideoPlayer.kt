@@ -5,8 +5,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,12 +12,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -30,10 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
@@ -52,6 +44,7 @@ import com.sally.gallery.kit.Kit
 import com.sally.gallery.kit.KitIconButton
 import com.sally.gallery.kit.KitSpinner
 import com.sally.gallery.kit.KitText
+import com.sally.gallery.kit.motion.KitSlider
 import com.sally.gallery.net.Network
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -151,13 +144,14 @@ fun GalleryVideoPlayer(url: String, modifier: Modifier = Modifier) {
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                SeekBar(
-                    progress = if (duration > 0) position.toFloat() / duration.toFloat() else 0f,
-                    onSeek = { fraction ->
+                KitSlider(
+                    value = if (duration > 0) position.toFloat() / duration.toFloat() else 0f,
+                    onValueChange = { fraction ->
                         val target = (fraction * duration).toLong()
                         player.seekTo(target)
                         position = target
                     },
+                    modifier = Modifier.fillMaxWidth(),
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     KitIconButton(
@@ -181,45 +175,6 @@ fun GalleryVideoPlayer(url: String, modifier: Modifier = Modifier) {
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun SeekBar(progress: Float, onSeek: (Float) -> Unit) {
-    var width by remember { mutableStateOf(1f) }
-    val fraction = progress.coerceIn(0f, 1f)
-
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .height(24.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color(0x66000000))
-            .onSizeChanged { width = it.width.toFloat().coerceAtLeast(1f) }
-            .pointerInput(Unit) {
-                detectTapGestures { offset -> onSeek((offset.x / width).coerceIn(0f, 1f)) }
-            }
-            .pointerInput(Unit) {
-                detectHorizontalDragGestures { change, _ ->
-                    onSeek((change.position.x / width).coerceIn(0f, 1f))
-                }
-            },
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(4.dp)
-                .clip(CircleShape)
-                .background(Color(0x40FFFFFF)),
-        )
-        Box(
-            Modifier
-                .fillMaxWidth(fraction)
-                .height(4.dp)
-                .clip(CircleShape)
-                .background(Kit.colors.accent),
-        )
     }
 }
 
