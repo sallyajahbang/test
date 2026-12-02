@@ -3,7 +3,6 @@ package com.sally.gallery.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -114,17 +113,14 @@ fun ViewerScreen(
     val downloads by DownloadManager.items.collectAsState()
     val download = downloads.firstOrNull { it.postId == postId }
 
-    // Progres 0..2. 0..1 = thumbnail pindah ke tengah layar, 1..2 = membesar ke ukuran panel.
-    // Buka berjalan 0 -> 2, tutup berjalan 2 -> 0 (jalur yang sama dibalik).
-    val progress = remember { Animatable(if (source != null) 0f else 2f) }
+    val progress = remember { Animatable(if (source != null) 0f else 1f) }
     var animDone by remember { mutableStateOf(source == null) }
     var panelWindowRect by remember { mutableStateOf<Rect?>(null) }
-    var rootWindowRect by remember { mutableStateOf<Rect?>(null) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
         if (source != null) {
-            progress.animateTo(2f, tween(720, easing = LinearEasing))
+            progress.animateTo(1f, tween(360, easing = FastOutSlowInEasing))
         }
         animDone = true
     }
@@ -136,7 +132,7 @@ fun ViewerScreen(
         }
         scope.launch {
             animDone = false
-            progress.animateTo(0f, tween(560, easing = LinearEasing))
+            progress.animateTo(0f, tween(260, easing = FastOutSlowInEasing))
             onBack()
         }
     }
@@ -147,7 +143,6 @@ fun ViewerScreen(
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
-            .onGloballyPositioned { rootWindowRect = it.boundsInWindow() }
             .drawBehind { drawRect(color = bg, alpha = progress.value.coerceIn(0f, 1f)) },
     ) {
         val ratio = post?.aspectRatio ?: if (post?.type == MediaType.VIDEO) 16f / 9f else 4f / 3f
@@ -163,21 +158,16 @@ fun ViewerScreen(
                     .graphicsLayer {
                         val src = source
                         val dst = panelWindowRect
-                        val root = rootWindowRect
-                        if (src != null) {
-                            if (dst != null && root != null) {
-                                // Origin di pojok kiri atas panel, jadi translasi = posisi target - posisi panel.
-                                val r = panelRectAt(src, root, dst, progress.value)
-                                transformOrigin = TransformOrigin(0f, 0f)
-                                scaleX = r.width / dst.width
-                                scaleY = r.height / dst.height
-                                translationX = r.left - dst.left
-                                translationY = r.top - dst.top
-                            } else {
-                                // Sembunyikan dulu sampai posisi diketahui, supaya tidak ada lompatan.
-                                alpha = 0f
-                            }
+                        if (src != null && dst != null) {
+                            val p = progress.value
+                            transformOrigin = TransformOrigin(0f, 0f)
+                            scaleX = lerp(src.width / dst.width, 1f, p)
+                            scaleY = lerp(src.height / dst.height, 1f, p)
+                            translationX = (src.left - dst.left) * (1f - p)
+                            translationY = (src.top - dst.top) * (1f - p)
                         }
+                        // Sembunyikan dulu sampai posisi awal diketahui, supaya tidak ada lompatan.
+                        alpha = if (src != null && dst == null) 0f else 1f
                     }
                     .background(Color.Black),
             ) {
@@ -319,32 +309,6 @@ fun ViewerScreen(
         }
     }
 }
-
-/**
- * Kotak panel pada progres p (0..2).
- * 0..1: thumbnail berpindah ke tengah layar dengan ukuran tetap.
- * 1..2: dari tengah layar, kotak membesar ke ukuran panel penuh.
- */
-private fun panelRectAt(src: Rect, root: Rect, dst: Rect, p: Float): Rect {
-    val centered = Rect(
-        left = root.center.x - src.width / 2f,
-        top = root.center.y - src.height / 2f,
-        right = root.center.x + src.width / 2f,
-        bottom = root.center.y + src.height / 2f,
-    )
-    return if (p <= 1f) {
-        lerpRect(src, centered, FastOutSlowInEasing.transform(p.coerceIn(0f, 1f)))
-    } else {
-        lerpRect(centered, dst, FastOutSlowInEasing.transform((p - 1f).coerceIn(0f, 1f)))
-    }
-}
-
-private fun lerpRect(a: Rect, b: Rect, t: Float): Rect = Rect(
-    left = lerp(a.left, b.left, t),
-    top = lerp(a.top, b.top, t),
-    right = lerp(a.right, b.right, t),
-    bottom = lerp(a.bottom, b.bottom, t),
-)
 
 /** Kartu video terkait. Ketuk untuk membuka video tersebut di Lihat. */
 @Composable

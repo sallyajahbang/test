@@ -15,7 +15,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 
 /** Ikon buatan sendiri, digambar langsung dengan Canvas dalam kotak 24x24. */
-enum class Glyph { SEARCH, CLOSE, PLAY, PAUSE, VOLUME_ON, VOLUME_OFF, BACK, FILTER, IMAGE, VIDEO, DOWNLOAD }
+enum class Glyph { SEARCH, CLOSE, PLAY, PAUSE, VOLUME_ON, VOLUME_OFF, BACK, FILTER, IMAGE, VIDEO, DOWNLOAD, FULLSCREEN, FULLSCREEN_EXIT }
 
 @Composable
 fun KitGlyph(glyph: Glyph, tint: Color, modifier: Modifier = Modifier.size(20.dp)) {
@@ -146,6 +146,33 @@ private fun DrawScope.drawGlyph(glyph: Glyph, tint: Color) {
                 close()
             }
             drawPath(tri, tint)
+        }
+
+        Glyph.FULLSCREEN, Glyph.FULLSCREEN_EXIT -> {
+            // Empat sudut. Keluar dari tengah untuk masuk fullscreen, masuk ke tengah untuk keluar.
+            val brackets = if (glyph == Glyph.FULLSCREEN) {
+                listOf(
+                    listOf(4f to 9f, 4f to 4f, 9f to 4f),
+                    listOf(15f to 4f, 20f to 4f, 20f to 9f),
+                    listOf(20f to 15f, 20f to 20f, 15f to 20f),
+                    listOf(9f to 20f, 4f to 20f, 4f to 15f),
+                )
+            } else {
+                listOf(
+                    listOf(9f to 4f, 9f to 9f, 4f to 9f),
+                    listOf(20f to 9f, 15f to 9f, 15f to 4f),
+                    listOf(15f to 20f, 15f to 15f, 20f to 15f),
+                    listOf(4f to 15f, 9f to 15f, 9f to 20f),
+                )
+            }
+            brackets.forEach { pts ->
+                val path = Path().apply {
+                    moveTo(pts[0].first * s, pts[0].second * s)
+                    lineTo(pts[1].first * s, pts[1].second * s)
+                    lineTo(pts[2].first * s, pts[2].second * s)
+                }
+                drawPath(path, tint, style = Stroke(width = thin, cap = round))
+            }
         }
     }
 }

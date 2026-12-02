@@ -17,6 +17,7 @@ import com.sally.gallery.kit.Kit
 
 private const val HOME_ROUTE = "home?q={q}"
 private const val DOWNLOADS_ROUTE = "downloads"
+private const val LIBRARY_ROUTE = "library"
 
 @Composable
 fun AppNav() {
@@ -70,7 +71,14 @@ fun AppNav() {
             }
 
             composable(DOWNLOADS_ROUTE) {
-                DownloadsScreen(onBack = { nav.popBackStack() })
+                DownloadsScreen(
+                    onBack = { nav.popBackStack() },
+                    onOpenLibrary = { nav.navigate(LIBRARY_ROUTE) { launchSingleTop = true } },
+                )
+            }
+
+            composable(LIBRARY_ROUTE) {
+                LibraryScreen(onBack = { nav.popBackStack() })
             }
         }
     }
